@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Thanh tra tỉnh Cao Bằng — Hệ thống quản lý văn bản, nhân sự</title>
+  <meta name="description" content="Hệ thống quản lý văn bản, nhân sự - Thanh tra tỉnh Cao Bằng." />
+  <link rel="icon" type="image/png" href="assets/logo-thanh-tra.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <!-- Khung thông báo nổi (Toast) -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- ======================================================================
+       MÀN HÌNH KHỞI ĐẦU: ĐĂNG NHẬP HỆ THỐNG
+       ====================================================================== -->
+  <section id="loginScreen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand-header">
+        <div class="login-emblem-wrap">
+          <img src="assets/logo-thanh-tra.png" alt="Biểu trưng ngành Thanh tra Việt Nam" class="login-logo-img" />
+        </div>
+        <h1 class="login-agency-title">THANH TRA TỈNH CAO BẰNG</h1>
+        <p class="login-system-subtitle">HỆ THỐNG QUẢN LÝ VĂN BẢN, NHÂN SỰ</p>
+      </div>
+
+      <div class="login-body">
+        <form id="loginForm" autocomplete="on">
+          <div class="form-group">
+            <label class="form-label" for="loginUsername">Tên đăng nhập</label>
+            <input type="text" id="loginUsername" class="form-control" placeholder="Nhập tên đăng nhập" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="loginPassword">Mật khẩu</label>
+            <input type="password" id="loginPassword" class="form-control" placeholder="Nhập mật khẩu" required />
+          </div>
+          <div class="login-remember-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="loginRemember" checked />
+              <span>Giữ phiên đăng nhập trên thiết bị này</span>
+            </label>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Đăng nhập hệ thống</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       KHUNG ỨNG DỤNG CHÍNH (DESKTOP SIDEBAR + MOBILE CARD & BOTTOM NAV)
+       ====================================================================== -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- HEADER THƯƠNG HIỆU -->
+    <header class="top-header">
+      <div class="brand-block">
+        <img src="assets/logo-thanh-tra.png" alt="Biểu trưng ngành Thanh tra Việt Nam" class="brand-emblem" />
+        <div class="brand-titles">
+          <h1 class="brand-line-1">THANH TRA TỈNH CAO BẰNG</h1>
+          <p id="headerSystemSubtitle" class="brand-line-2">HỆ THỐNG QUẢN LÝ VĂN BẢN, NHÂN SỰ</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="headerDeptScopeWrap"></div>
+        <button type="button" id="headerSyncPill" class="sync-pill" title="Trạng thái đồng bộ dữ liệu">
+          <span class="sync-dot"></span>
+          <span class="sync-label-text">Offline • Local</span>
+        </button>
+        <div class="user-header-chip">
+          <div id="headerUserAvatar" class="user-avatar-sm">TA</div>
+          <div class="user-header-meta">
+            <div id="headerUserName" class="user-header-name">Đ/c Nguyễn Tuấn Anh</div>
+            <div id="headerUserRole" class="user-header-role">Trưởng phòng</div>
+          </div>
+        </div>
+        <button type="button" id="headerLogoutBtn" class="btn-header-logout" title="Đăng xuất">
+          <span>Đăng xuất</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <!-- THANH MENU BÊN TRÁI TRÊN MÁY TÍNH (>= 768px) -->
+      <aside class="desktop-sidebar" aria-label="Menu điều hướng chính">
+        <nav class="sidebar-nav">
+          <div class="sidebar-section-label">Nghiệp vụ &amp; Điều hành</div>
+
+          <button type="button" class="nav-item active" data-tab="dashboard">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+              <span>Tổng quan &amp; Thống kê</span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-item" data-tab="documents">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              <span>
+                Sổ văn bản
+                <span class="nav-subtext">Tham mưu • Văn bản đi</span>
+              </span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-item" data-tab="tasks">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span>Phân công công việc</span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-item" data-tab="leaves">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span>Quản lý Lịch nghỉ phép</span>
+            </span>
+            <span id="sidebarLeaveBadge" class="nav-badge amber hidden">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-tab="chat">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>Chat nội bộ phòng</span>
+            </span>
+            <span id="sidebarChatBadge" class="nav-badge hidden">0</span>
+          </button>
+
+          <div class="sidebar-section-label" style="margin-top:8px">Tổ chức &amp; Hệ thống</div>
+
+          <button type="button" class="nav-item" data-tab="staff">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span>Quản lý Nhân sự &amp; Tài khoản</span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-item" data-tab="cloud">
+            <span class="nav-item-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+              <span>Lưu trữ &amp; Sao lưu dữ liệu</span>
+            </span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div><strong>Thanh tra tỉnh Cao Bằng</strong></div>
+          <div id="sidebarFooterDeptName">Hệ thống quản lý văn bản, nhân sự</div>
+        </div>
+      </aside>
+
+      <!-- KHU VỰC HIỂN THỊ NỘI DUNG ĐỘNG -->
+      <main id="mainViewContainer" class="main-content"></main>
+    </div>
+
+    <!-- THANH ĐIỀU HƯỚNG CỐ ĐỊNH DƯỚI ĐÁY TRÊN ĐIỆN THOẠI (< 768px) GỒM 5 TAB -->
+    <nav class="mobile-bottom-nav" aria-label="Điều hướng di động">
+      <button type="button" class="bottom-tab active" data-tab="dashboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>Tổng quan</span>
+      </button>
+
+      <button type="button" class="bottom-tab" data-tab="documents">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/></svg>
+        <span>Văn bản</span>
+      </button>
+
+      <button type="button" class="bottom-tab" data-tab="leaves">
+        <span id="mobileLeaveBadge" class="bottom-badge hidden">0</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>Nghỉ phép</span>
+      </button>
+
+      <button type="button" class="bottom-tab" data-tab="chat">
+        <span id="mobileChatBadge" class="bottom-badge hidden">0</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Chat</span>
+      </button>
+
+      <button type="button" class="bottom-tab" data-tab="profile">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Cá nhân</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL DÙNG CHUNG -->
+  <div id="appModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="appModalTitle" class="modal-title">Thông tin</h3>
+        <button type="button" id="appModalClose" class="modal-close" aria-label="Đóng">×</button>
+      </div>
+      <div id="appModalBody" class="modal-body"></div>
+      <div id="appModalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Thư viện Chart.js, SheetJS (Xuất/Nhập Excel .xlsx) & Firebase SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+
+  <!-- Mã nguồn ứng dụng -->
+  <script src="assets/data.js"></script>
+  <script src="assets/sync.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

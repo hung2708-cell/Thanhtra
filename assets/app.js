@@ -1,0 +1,3493 @@
+/* ==========================================================================
+   ỨNG DỤNG QUẢN LÝ VĂN BẢN, CÔNG VIỆC, LỊCH NGHỈ PHÉP & CHAT NỘI BỘ
+   THANH TRA TỈNH CAO BẰNG - PHÒNG NGHIỆP VỤ IV (SPA CONTROLLER)
+   ========================================================================== */
+
+(function (window, document) {
+  'use strict';
+
+  const SEED = window.TTCB_SEED;
+  const SYNC = window.TTCB_SYNC;
+  const SESSION_KEY = 'ttcb_nv4_session_v1';
+  const CHAT_READ_KEY = 'ttcb_nv4_chat_read_v1';
+
+  // Tham chiếu ngày hôm nay (theo đồng hồ thiết bị, fallback 2026-12-10)
+  function getTodayISO() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + d;
+  }
+
+  function formatDateVN(iso) {
+    if (!iso) return '—';
+    const parts = String(iso).split('-');
+    if (parts.length !== 3) return iso;
+    return parts[2] + '/' + parts[1] + '/' + parts[0];
+  }
+
+  function nowDateTimeVN() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return y + '-' + m + '-' + d + ' ' + hh + ':' + mm;
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function getInitials(fullName) {
+    if (!fullName) return 'CB';
+    const clean = fullName.replace(/^Đ\/c\s+/i, '').trim();
+    const words = clean.split(/\s+/);
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+  }
+
+  // Khởi tạo State toàn cục
+  let db = SYNC.loadLocalData(function () {
+    return {
+      departments: JSON.parse(JSON.stringify(SEED.INITIAL_DEPARTMENTS)),
+      users: JSON.parse(JSON.stringify(SEED.INITIAL_USERS)),
+      documents: JSON.parse(JSON.stringify(SEED.INITIAL_DOCUMENTS)),
+      tasks: JSON.parse(JSON.stringify(SEED.INITIAL_TASKS || [])),
+      leaves: JSON.parse(JSON.stringify(SEED.INITIAL_LEAVES)),
+      messages: JSON.parse(JSON.stringify(SEED.INITIAL_MESSAGES))
+    };
+  });
+
+  const todayInit = new Date();
+  const ui = {
+    currentUser: null,
+    activeTab: 'dashboard', // 'dashboard' | 'documents' | 'tasks' | 'leaves' | 'chat' | 'staff' | 'cloud' | 'profile'
+    scopeDeptId: 'NV.IV',   // Admin có thể chọn 'ALL' hoặc mã phòng; các vai trò khác cố định theo phòng mình
+    docBookFilter: 'all',   // 'all' | 'tham_muu' | 'van_ban_di'
+    docKpiFilter: 'all',    // 'all' | 'todo' | 'doing' | 'done' | 'overdue'
+    docTypeFilter: 'all',
+    docDrafterFilter: 'all',
+    docSearch: '',
+    taskViewMode: 'list',   // 'list' | 'kanban'
+    taskKpiFilter: 'all',   // 'all' | 'todo' | 'doing' | 'done' | 'overdue'
+    taskCategoryFilter: 'all',
+    taskAssigneeFilter: 'all',
+    taskSearch: '',
+    onlyMyTasks: false,
+    leaveYear: todayInit.getFullYear() || 2026,
+    leaveMonth: (todayInit.getMonth() + 1) || 12, // 1..12
+    leaveStatusFilter: 'all',
+    chatRoomDeptId: 'NV.IV',
+    chatAttachedDoc: null,
+    chatSearch: '',
+    syncInfo: {
+      engine: 'offline',
+      status: 'offline',
+      detail: 'Đang lưu trữ tự động trên thiết bị'
+    }
+  };
+
+  // Quản lý instance Chart.js để tránh rò rỉ bộ nhớ
+  const charts = {
+    statusPie: null,
+    officerBar: null,
+    monthlyStack: null
+  };
+
+  /* ========================================================================
+     PHÂN QUYỀN & LIÊN KẾT TÊN NGẮN -> "Đ/c Họ tên – Chức danh"
+     ======================================================================== */
+
+  function isAdmin(user) {
+    return !!(user && user.role === 'admin');
+  }
+
+  // Trưởng phòng hoặc Phó trưởng phòng được ủy quyền quản lý phòng của mình (hoặc Admin)
+  function canManageDept(user, targetDeptId) {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    if (targetDeptId && targetDeptId !== 'ALL' && user.deptId !== targetDeptId) return false;
+    if (user.role === 'dept_head' || user.title === 'Trưởng phòng') return true;
+    if (user.title === 'Phó trưởng phòng' && user.isAuthorizedDeputy) return true;
+    return false;
+  }
+
+  function isStrictDeptHeadOrAdmin(user, targetDeptId) {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    if (targetDeptId && targetDeptId !== 'ALL' && user.deptId !== targetDeptId) return false;
+    return user.role === 'dept_head' || user.title === 'Trưởng phòng';
+  }
+
+  function getDeptName(deptId) {
+    if (deptId === 'ALL') return 'Toàn cơ quan Thanh tra tỉnh';
+    const d = db.departments.find(function (x) { return x.id === deptId; });
+    return d ? d.name : deptId;
+  }
+
+  /**
+   * Tự động đối chiếu "Tên ngắn" (VD: Tuấn Anh, My, Thủy, Hiếu, Duy, Hường, Hùng, Lượng)
+   * hoặc userId với tài khoản cán bộ để trả về định dạng chuẩn: "Đ/c Họ tên – Chức danh"
+   */
+  function resolveOfficer(drafterRaw, deptId) {
+    if (!drafterRaw) {
+      return {
+        matched: false,
+        user: null,
+        shortLabel: 'Chưa phân công',
+        fullLabel: 'Chưa phân công',
+        nameWithPrefix: 'Chưa phân công',
+        title: ''
+      };
+    }
+
+    const needle = String(drafterRaw).trim().toLowerCase();
+    const needleNoPrefix = needle.replace(/^đ\/c\s+/i, '').trim();
+
+    // Ưu tiên tìm trong cùng phòng trước, sau đó toàn cơ quan
+    const candidates = db.users.slice().sort(function (a, b) {
+      const aSame = a.deptId === deptId ? 0 : 1;
+      const bSame = b.deptId === deptId ? 0 : 1;
+      return aSame - bSame;
+    });
+
+    for (let i = 0; i < candidates.length; i++) {
+      const u = candidates[i];
+      if (u.id.toLowerCase() === needle || u.username.toLowerCase() === needle) {
+        return formatOfficerResolved(u);
+      }
+      if (u.fullName.toLowerCase() === needleNoPrefix) {
+        return formatOfficerResolved(u);
+      }
+      const shorts = Array.isArray(u.shortNames) ? u.shortNames : [];
+      for (let j = 0; j < shorts.length; j++) {
+        if (String(shorts[j]).trim().toLowerCase() === needleNoPrefix) {
+          return formatOfficerResolved(u);
+        }
+      }
+    }
+
+    return {
+      matched: false,
+      user: null,
+      shortLabel: drafterRaw,
+      fullLabel: 'Đ/c ' + drafterRaw,
+      nameWithPrefix: 'Đ/c ' + drafterRaw,
+      title: 'Chưa liên kết TK'
+    };
+  }
+
+  function formatOfficerResolved(u) {
+    const prefixName = 'Đ/c ' + u.fullName;
+    return {
+      matched: true,
+      user: u,
+      shortLabel: (u.shortNames && u.shortNames[0]) || u.fullName,
+      fullLabel: prefixName + ' – ' + u.title,
+      nameWithPrefix: prefixName,
+      title: u.title
+    };
+  }
+
+  function isDocMine(doc, user) {
+    if (!doc || !user) return false;
+    const resolved = resolveOfficer(doc.drafterRaw, doc.deptId);
+    if (resolved.user && resolved.user.id === user.id) return true;
+    return String(doc.drafterRaw || '').trim().toLowerCase() === user.fullName.toLowerCase();
+  }
+
+  function isDocOverdue(doc) {
+    if (!doc || doc.status === 'Đã xử lý' || !doc.deadline) return false;
+    return doc.deadline < getTodayISO();
+  }
+
+  /**
+   * Kiểm tra xem cán bộ có đang nghỉ phép / đi công tác trùng vào khoảng ngày giao việc hay không
+   */
+  function checkOfficerLeaveConflict(userId, checkStartISO, checkEndISO) {
+    if (!userId) return null;
+    const start = checkStartISO || getTodayISO();
+    const end = checkEndISO || start;
+    const conflicts = db.leaves.filter(function (lv) {
+      if (lv.userId !== userId) return false;
+      if (lv.status === 'Từ chối') return false;
+      // Kiểm tra giao nhau khoảng ngày [lv.startDate, lv.endDate] và [start, end]
+      return lv.startDate <= end && lv.endDate >= start;
+    });
+    return conflicts.length > 0 ? conflicts[0] : null;
+  }
+
+  function getLeaveTypeMeta(code) {
+    const found = SEED.LOAI_NGHI_PHEP.find(function (t) { return t.code === code; });
+    return found || SEED.LOAI_NGHI_PHEP[0];
+  }
+
+  /**
+   * Tính số ngày phép năm còn lại của cán bộ (Quỹ phép năm - đã dùng đầu năm - tổng đơn Nghỉ phép năm Đã duyệt)
+   */
+  function calcRemainingAnnualLeave(user) {
+    if (!user) return 0;
+    const quota = Number(user.annualQuota || 12);
+    const baseUsed = Number(user.usedLeaveBase || 0);
+    const approvedAnnual = db.leaves
+      .filter(function (lv) {
+        return lv.userId === user.id && lv.status === 'Đã duyệt' && lv.leaveType === 'annual';
+      })
+      .reduce(function (sum, lv) {
+        return sum + Number(lv.days || 0);
+      }, 0);
+    return Math.max(0, Math.round((quota - baseUsed - approvedAnnual) * 10) / 10);
+  }
+
+  /* ========================================================================
+     QUẢN LÝ PHIÊN ĐĂNG NHẬP & TIN NHẮN CHƯA ĐỌC
+     ======================================================================== */
+
+  function restoreSession() {
+    try {
+      const raw =
+        window.localStorage.getItem(SESSION_KEY) ||
+        window.sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      const found = db.users.find(function (u) {
+        return u.id === parsed.userId && u.active !== false;
+      });
+      if (!found) return false;
+      applyLoginUser(found, false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function applyLoginUser(user, remember, persistStorage) {
+    ui.currentUser = user;
+    if (user.role === 'admin') {
+      ui.scopeDeptId = 'ALL';
+      ui.chatRoomDeptId = db.departments[0] ? db.departments[0].id : 'NV.IV';
+    } else {
+      ui.scopeDeptId = user.deptId;
+      ui.chatRoomDeptId = user.deptId;
+    }
+
+    if (persistStorage) {
+      const payload = JSON.stringify({ userId: user.id, ts: Date.now() });
+      if (remember) {
+        window.localStorage.setItem(SESSION_KEY, payload);
+      } else {
+        window.sessionStorage.setItem(SESSION_KEY, payload);
+      }
+    }
+  }
+
+  function logout() {
+    ui.currentUser = null;
+    ui.onlyMyTasks = false;
+    ui.chatAttachedDoc = null;
+    window.localStorage.removeItem(SESSION_KEY);
+    window.sessionStorage.removeItem(SESSION_KEY);
+    renderShell();
+  }
+
+  function getUnreadChatCount() {
+    if (!ui.currentUser) return 0;
+    const room = ui.currentUser.role === 'admin' ? ui.chatRoomDeptId : ui.currentUser.deptId;
+    let readMap = {};
+    try {
+      readMap = JSON.parse(window.localStorage.getItem(CHAT_READ_KEY) || '{}');
+    } catch (_) {}
+    const key = ui.currentUser.id + '_' + room;
+    // Mặc định hiển thị các tin nhắn gửi trong sáng 10/12/2026 của người khác là tin mới nếu chưa mở tab Chat
+    const lastRead = readMap[key] || 1796800000000;
+    return db.messages.filter(function (m) {
+      return m.deptId === room && m.senderId !== ui.currentUser.id && (m.ts || 0) > lastRead;
+    }).length;
+  }
+
+  function markChatRoomAsRead(roomDeptId) {
+    if (!ui.currentUser || !roomDeptId) return;
+    let readMap = {};
+    try {
+      readMap = JSON.parse(window.localStorage.getItem(CHAT_READ_KEY) || '{}');
+    } catch (_) {}
+    const maxMsgTs = db.messages.reduce(function (mx, m) {
+      return Math.max(mx, m.ts || 0);
+    }, Date.now());
+    readMap[ui.currentUser.id + '_' + roomDeptId] = maxMsgTs + 1000;
+    window.localStorage.setItem(CHAT_READ_KEY, JSON.stringify(readMap));
+  }
+
+  function getPendingLeavesCount() {
+    if (!ui.currentUser) return 0;
+    return getScopedLeaves().filter(function (l) {
+      return l.status === 'Chờ duyệt';
+    }).length;
+  }
+
+  /* ========================================================================
+     TRUY VẤN DỮ LIỆU THEO PHẠM VI PHÒNG BAN (SCOPE)
+     ======================================================================== */
+
+  function getScopedDocs() {
+    return (db.documents || []).filter(function (d) {
+      if (ui.scopeDeptId !== 'ALL' && d.deptId !== ui.scopeDeptId) return false;
+      return true;
+    });
+  }
+
+  function getScopedTasks() {
+    return (db.tasks || []).filter(function (t) {
+      if (ui.scopeDeptId !== 'ALL' && t.deptId !== ui.scopeDeptId) return false;
+      return true;
+    });
+  }
+
+  function isTaskMine(task, user) {
+    if (!task || !user) return false;
+    const resolved = resolveOfficer(task.assigneeRaw, task.deptId);
+    if (resolved.user && resolved.user.id === user.id) return true;
+    return String(task.assigneeRaw || '').trim().toLowerCase() === user.fullName.toLowerCase();
+  }
+
+  function isTaskOverdue(task) {
+    if (!task || task.status === 'Đã xử lý' || !task.deadline) return false;
+    return task.deadline < getTodayISO();
+  }
+
+  function getScopedUsers() {
+    return db.users.filter(function (u) {
+      if (u.role === 'admin') return false;
+      if (ui.scopeDeptId !== 'ALL' && u.deptId !== ui.scopeDeptId) return false;
+      return true;
+    });
+  }
+
+  function getScopedLeaves() {
+    return db.leaves.filter(function (lv) {
+      if (ui.scopeDeptId !== 'ALL' && lv.deptId !== ui.scopeDeptId) return false;
+      return true;
+    });
+  }
+
+  function computeDocKpis(docs) {
+    let todo = 0;
+    let doing = 0;
+    let done = 0;
+    let overdue = 0;
+    docs.forEach(function (d) {
+      if (d.status === 'Chưa xử lý') todo++;
+      else if (d.status === 'Đang xử lý') doing++;
+      else if (d.status === 'Đã xử lý') done++;
+      if (isDocOverdue(d)) overdue++;
+    });
+    return {
+      total: docs.length,
+      todo: todo,
+      doing: doing,
+      done: done,
+      overdue: overdue
+    };
+  }
+
+  /* ========================================================================
+     TOAST & MODAL TIỆN ÍCH
+     ======================================================================== */
+
+  function showToast(msg, type) {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+    const item = document.createElement('div');
+    item.className = 'toast-item ' + (type || 'success');
+    item.textContent = msg;
+    container.appendChild(item);
+    setTimeout(function () {
+      if (item.parentNode) item.parentNode.removeChild(item);
+    }, 3400);
+  }
+
+  function openModal(title, bodyHtml, footerHtml) {
+    const backdrop = document.getElementById('appModalBackdrop');
+    document.getElementById('appModalTitle').innerHTML = title;
+    document.getElementById('appModalBody').innerHTML = bodyHtml;
+    document.getElementById('appModalFooter').innerHTML = footerHtml || '';
+    backdrop.classList.remove('hidden');
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById('appModalBackdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+  }
+
+  function saveAndRender() {
+    // Đồng bộ lại thông tin currentUser nếu có chỉnh sửa
+    if (ui.currentUser) {
+      const refreshed = db.users.find(function (u) { return u.id === ui.currentUser.id; });
+      if (refreshed) ui.currentUser = refreshed;
+    }
+    SYNC.persistState(db);
+    renderAppChrome();
+    renderActiveView();
+  }
+
+  /* ========================================================================
+     RENDER SHELL, HEADER, SIDEBAR & BOTTOM NAV
+     ======================================================================== */
+
+  function renderShell() {
+    const loginScreen = document.getElementById('loginScreen');
+    const appShell = document.getElementById('appShell');
+
+    if (!ui.currentUser) {
+      loginScreen.classList.remove('hidden');
+      appShell.classList.add('hidden');
+      return;
+    }
+
+    loginScreen.classList.add('hidden');
+    appShell.classList.remove('hidden');
+    renderAppChrome();
+    renderActiveView();
+  }
+
+  function renderAppChrome() {
+    if (!ui.currentUser) return;
+
+    // 1. Hiển thị động tên Phòng đang đăng nhập ở dưới "Thanh tra tỉnh Cao Bằng" (Sidebar Footer & Header)
+    const activeDeptText = isAdmin(ui.currentUser)
+      ? (ui.scopeDeptId === 'ALL' ? 'Quản trị toàn cơ quan' : getDeptName(ui.scopeDeptId))
+      : getDeptName(ui.currentUser.deptId);
+
+    const sidebarDeptEl = document.getElementById('sidebarFooterDeptName');
+    if (sidebarDeptEl) {
+      sidebarDeptEl.textContent = activeDeptText;
+    }
+
+    const headerSubEl = document.getElementById('headerSystemSubtitle');
+    if (headerSubEl) {
+      headerSubEl.textContent = 'HỆ THỐNG QUẢN LÝ VĂN BẢN, NHÂN SỰ — ' + activeDeptText.toUpperCase();
+    }
+
+    // Header Department Scope Selector (cho Admin) hoặc Badge tên phòng (cho Trưởng phòng / Cán bộ)
+    const scopeContainer = document.getElementById('headerDeptScopeWrap');
+    if (isAdmin(ui.currentUser)) {
+      let opts = '<option value="ALL"' + (ui.scopeDeptId === 'ALL' ? ' selected' : '') + '>Toàn cơ quan (' + db.departments.length + ' đơn vị)</option>';
+      db.departments.forEach(function (d) {
+        opts += '<option value="' + esc(d.id) + '"' + (ui.scopeDeptId === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>';
+      });
+      scopeContainer.innerHTML =
+        '<select id="headerDeptSelect" class="dept-scope-select" title="Chuyển góc nhìn giám sát Phòng/Ban">' +
+        opts +
+        '</select>';
+      document.getElementById('headerDeptSelect').addEventListener('change', function (e) {
+        ui.scopeDeptId = e.target.value;
+        if (ui.scopeDeptId !== 'ALL') {
+          ui.chatRoomDeptId = ui.scopeDeptId;
+        }
+        renderAppChrome();
+        renderActiveView();
+        showToast('Đã chuyển đơn vị giám sát: ' + getDeptName(ui.scopeDeptId));
+      });
+    } else {
+      scopeContainer.innerHTML =
+        '<span class="dept-badge-static">' + esc(getDeptName(ui.currentUser.deptId)) + '</span>';
+    }
+
+    // 2. Sync Pill
+    const syncPill = document.getElementById('headerSyncPill');
+    const isOnline = ui.syncInfo.status === 'online';
+    syncPill.className = 'sync-pill' + (isOnline ? ' online' : '');
+    syncPill.title = ui.syncInfo.detail || '';
+    syncPill.innerHTML =
+      '<span class="sync-dot"></span>' +
+      '<span class="sync-label-text">' +
+      (isOnline ? 'Firebase Online' : 'Đã lưu tự động') +
+      '</span>';
+
+    // 3. User Chip
+    document.getElementById('headerUserAvatar').textContent = getInitials(ui.currentUser.fullName);
+    document.getElementById('headerUserName').textContent = 'Đ/c ' + ui.currentUser.fullName;
+    document.getElementById('headerUserRole').textContent =
+      ui.currentUser.title +
+      (ui.currentUser.title === 'Phó trưởng phòng' && ui.currentUser.isAuthorizedDeputy ? ' (Ủy quyền)' : '');
+
+    // 4. Active states & Badges cho Desktop Sidebar & Mobile Bottom Nav
+    const unreadChat = getUnreadChatCount();
+    const pendingLeaves = canManageDept(ui.currentUser, ui.scopeDeptId === 'ALL' ? null : ui.scopeDeptId)
+      ? getPendingLeavesCount()
+      : 0;
+
+    document.querySelectorAll('.nav-item[data-tab]').forEach(function (btn) {
+      const tab = btn.getAttribute('data-tab');
+      btn.classList.toggle('active', tab === ui.activeTab);
+    });
+
+    const sideChatBadge = document.getElementById('sidebarChatBadge');
+    if (sideChatBadge) {
+      sideChatBadge.textContent = unreadChat;
+      sideChatBadge.classList.toggle('hidden', unreadChat <= 0);
+    }
+
+    const sideLeaveBadge = document.getElementById('sidebarLeaveBadge');
+    if (sideLeaveBadge) {
+      sideLeaveBadge.textContent = pendingLeaves;
+      sideLeaveBadge.classList.toggle('hidden', pendingLeaves <= 0);
+    }
+
+    // Mobile Bottom Nav active mapping
+    const profileSubTabs = ['profile', 'tasks', 'staff', 'cloud'];
+    document.querySelectorAll('.bottom-tab[data-tab]').forEach(function (btn) {
+      const tab = btn.getAttribute('data-tab');
+      const isActive =
+        tab === ui.activeTab ||
+        (tab === 'profile' && profileSubTabs.indexOf(ui.activeTab) !== -1);
+      btn.classList.toggle('active', isActive);
+    });
+
+    const mobChatBadge = document.getElementById('mobileChatBadge');
+    if (mobChatBadge) {
+      mobChatBadge.textContent = unreadChat;
+      mobChatBadge.classList.toggle('hidden', unreadChat <= 0);
+    }
+
+    const mobLeaveBadge = document.getElementById('mobileLeaveBadge');
+    if (mobLeaveBadge) {
+      mobLeaveBadge.textContent = pendingLeaves;
+      mobLeaveBadge.classList.toggle('hidden', pendingLeaves <= 0);
+    }
+  }
+
+  function switchTab(tabName) {
+    ui.activeTab = tabName;
+    if (tabName === 'chat') {
+      const room = isAdmin(ui.currentUser) ? ui.chatRoomDeptId : ui.currentUser.deptId;
+      markChatRoomAsRead(room);
+    }
+    renderAppChrome();
+    renderActiveView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function destroyCharts() {
+    Object.keys(charts).forEach(function (k) {
+      if (charts[k]) {
+        try { charts[k].destroy(); } catch (_) {}
+        charts[k] = null;
+      }
+    });
+  }
+
+  function renderActiveView() {
+    destroyCharts();
+    const container = document.getElementById('mainViewContainer');
+    if (!container || !ui.currentUser) return;
+
+    switch (ui.activeTab) {
+      case 'dashboard':
+        renderDashboardView(container);
+        break;
+      case 'documents':
+        renderDocumentsView(container);
+        break;
+      case 'tasks':
+        renderTasksView(container);
+        break;
+      case 'leaves':
+        renderLeavesView(container);
+        break;
+      case 'chat':
+        renderChatView(container);
+        break;
+      case 'staff':
+        renderStaffAndDeptsView(container);
+        break;
+      case 'cloud':
+        renderCloudConfigView(container);
+        break;
+      case 'profile':
+        renderMobileProfileHub(container);
+        break;
+      default:
+        renderDashboardView(container);
+    }
+  }
+
+  /* ========================================================================
+     1. TỔNG QUAN & THỐNG KÊ (5 KPI BẤM ĐỂ LỌC + 3 BIỂU ĐỒ CHART.JS)
+     ======================================================================== */
+
+  function buildFiveKpiCardsHtml(kpis, activeFilter) {
+    const items = [
+      { key: 'all', cls: '', label: 'Tổng số văn bản', val: kpis.total, foot: 'Bấm để xem toàn bộ' },
+      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Cần triển khai thực hiện' },
+      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang thẩm định / dự thảo' },
+      { key: 'done', cls: 'kpi-done', label: 'Đã xử lý', val: kpis.done, foot: 'Đã ban hành hoàn tất' },
+      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: 'Vượt hạn xử lý quy định' }
+    ];
+
+    return (
+      '<div class="kpi-grid-5">' +
+      items
+        .map(function (it) {
+          const isAct = activeFilter === it.key ? ' active-filter' : '';
+          return (
+            '<button type="button" class="kpi-card clickable ' +
+            it.cls +
+            isAct +
+            '" data-kpi-filter="' +
+            it.key +
+            '">' +
+            '<div class="kpi-label"><span>' +
+            esc(it.label) +
+            '</span><span>→</span></div>' +
+            '<div class="kpi-value">' +
+            it.val +
+            '</div>' +
+            '<div class="kpi-foot">' +
+            esc(it.foot) +
+            '</div>' +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function renderDashboardView(container) {
+    const docs = getScopedDocs();
+    const kpis = computeDocKpis(docs);
+    const today = getTodayISO();
+    const leavesToday = getScopedLeaves().filter(function (lv) {
+      return lv.status === 'Đã duyệt' && lv.startDate <= today && lv.endDate >= today;
+    });
+    const urgentDocs = docs
+      .filter(function (d) {
+        return d.status !== 'Đã xử lý';
+      })
+      .sort(function (a, b) {
+        return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
+      })
+      .slice(0, 6);
+
+    let html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Tổng quan & Thống kê điều hành năm 2026</h2>' +
+      '<p class="page-subtitle">Đơn vị giám sát: <strong>' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      '</strong> • Ngày hệ thống: ' +
+      formatDateVN(today) +
+      '</p>' +
+      '</div>' +
+      '<div class="page-actions">' +
+      '<button type="button" class="btn btn-secondary" id="dashMyWorkBtn">Việc của tôi</button>' +
+      '<button type="button" class="btn btn-primary" id="dashAddDocBtn">+ Thêm văn bản mới</button>' +
+      '</div>' +
+      '</div>';
+
+    // Cảnh báo nhanh nếu có văn bản quá hạn hoặc quân số nghỉ phép hôm nay
+    if (kpis.overdue > 0 || leavesToday.length > 0) {
+      const leaveNames = leavesToday.map(function (lv) {
+        const u = db.users.find(function (x) { return x.id === lv.userId; });
+        const meta = getLeaveTypeMeta(lv.leaveType);
+        return (u ? 'Đ/c ' + u.fullName : lv.userId) + ' (' + meta.label + ')';
+      });
+      html +=
+        '<div class="alert-box alert-warning">' +
+        '<div><strong>Thông tin điều hành trong ngày:</strong> ' +
+        (kpis.overdue > 0
+          ? 'Có <strong>' + kpis.overdue + ' văn bản quá hạn</strong> cần đôn đốc xử lý gấp. '
+          : '') +
+        (leavesToday.length > 0
+          ? 'Quân số vắng mặt/công tác hôm nay (' + leavesToday.length + '): <strong>' + esc(leaveNames.join(', ')) + '</strong>.'
+          : '') +
+        '</div></div>';
+    }
+
+    // 5 thẻ KPI bấm để lọc nhanh
+    html += buildFiveKpiCardsHtml(kpis, '');
+
+    // 3 Biểu đồ tương tác Chart.js
+    html +=
+      '<div class="charts-grid">' +
+      '<div class="panel" style="margin-bottom:0">' +
+      '<div class="panel-header"><h3 class="panel-title">Tỷ lệ trạng thái xử lý</h3></div>' +
+      '<div class="panel-body"><div class="chart-box"><canvas id="chartStatusPie"></canvas></div></div>' +
+      '</div>' +
+      '<div class="panel" style="margin-bottom:0">' +
+      '<div class="panel-header">' +
+      '<h3 class="panel-title">Khối lượng văn bản theo Người tham mưu</h3>' +
+      '<span style="font-size:12px;color:var(--text-muted)">Tự động đồng bộ Tên ngắn → Họ tên</span>' +
+      '</div>' +
+      '<div class="panel-body"><div class="chart-box"><canvas id="chartOfficerBar"></canvas></div></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="panel charts-bottom-row">' +
+      '<div class="panel-header">' +
+      '<h3 class="panel-title">Số lượng văn bản theo từng tháng năm 2026 (Cột chồng)</h3>' +
+      '<span style="font-size:12px;color:var(--text-muted)">Phân tách tiến độ theo tháng ban hành</span>' +
+      '</div>' +
+      '<div class="panel-body"><div class="chart-box-tall"><canvas id="chartMonthlyStack"></canvas></div></div>' +
+      '</div>';
+
+    // Danh sách văn bản cần ưu tiên đôn đốc
+    html +=
+      '<div class="panel">' +
+      '<div class="panel-header">' +
+      '<h3 class="panel-title">Văn bản đang giải quyết & cần đôn đốc tiến độ</h3>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="dashGoAllDocs">Mở Sổ văn bản →</button>' +
+      '</div>' +
+      renderDocListHtml(urgentDocs) +
+      '</div>';
+
+    container.innerHTML = html;
+
+    // Gắn sự kiện cho 5 thẻ KPI -> bấm để nhảy sang Sổ văn bản và lọc ngay
+    container.querySelectorAll('[data-kpi-filter]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        ui.docKpiFilter = card.getAttribute('data-kpi-filter');
+        ui.docBookFilter = 'all';
+        switchTab('documents');
+      });
+    });
+
+    document.getElementById('dashAddDocBtn').addEventListener('click', function () {
+      openDocModal(null);
+    });
+    document.getElementById('dashMyWorkBtn').addEventListener('click', function () {
+      ui.onlyMyTasks = true;
+      ui.docKpiFilter = 'all';
+      switchTab('documents');
+    });
+    document.getElementById('dashGoAllDocs').addEventListener('click', function () {
+      switchTab('documents');
+    });
+
+    bindDocRowEvents(container);
+    initDashboardCharts(docs, kpis);
+  }
+
+  function initDashboardCharts(docs, kpis) {
+    if (!window.Chart) return;
+
+    // 1. Biểu đồ tròn tỷ lệ trạng thái
+    const pieCtx = document.getElementById('chartStatusPie');
+    if (pieCtx) {
+      const doingOnTime = Math.max(0, kpis.doing - docs.filter(function (d) { return d.status === 'Đang xử lý' && isDocOverdue(d); }).length);
+      const todoOnTime = Math.max(0, kpis.todo - docs.filter(function (d) { return d.status === 'Chưa xử lý' && isDocOverdue(d); }).length);
+
+      charts.statusPie = new window.Chart(pieCtx, {
+        type: 'doughnut',
+        data: {
+          labels: ['Đã xử lý', 'Đang xử lý', 'Chưa xử lý', 'Quá hạn'],
+          datasets: [
+            {
+              data: [kpis.done, doingOnTime, todoOnTime, kpis.overdue],
+              backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#ef4444'],
+              borderWidth: 2,
+              borderColor: '#ffffff'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '60%',
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 12 } } }
+          },
+          onClick: function (_, elements) {
+            if (!elements || !elements.length) return;
+            const idx = elements[0].index;
+            const map = ['done', 'doing', 'todo', 'overdue'];
+            ui.docKpiFilter = map[idx] || 'all';
+            switchTab('documents');
+          }
+        }
+      });
+    }
+
+    // 2. Biểu đồ cột ngang khối lượng văn bản theo từng Người tham mưu
+    const barCtx = document.getElementById('chartOfficerBar');
+    if (barCtx) {
+      const officerCounts = {};
+      docs.forEach(function (d) {
+        const res = resolveOfficer(d.drafterRaw, d.deptId);
+        const key = res.nameWithPrefix;
+        if (!officerCounts[key]) {
+          officerCounts[key] = { done: 0, active: 0, total: 0 };
+        }
+        if (d.status === 'Đã xử lý') officerCounts[key].done++;
+        else officerCounts[key].active++;
+        officerCounts[key].total++;
+      });
+
+      const sortedNames = Object.keys(officerCounts).sort(function (a, b) {
+        return officerCounts[b].total - officerCounts[a].total;
+      });
+
+      charts.officerBar = new window.Chart(barCtx, {
+        type: 'bar',
+        data: {
+          labels: sortedNames,
+          datasets: [
+            {
+              label: 'Đã xử lý',
+              data: sortedNames.map(function (n) { return officerCounts[n].done; }),
+              backgroundColor: '#0b5d3b',
+              borderRadius: 4
+            },
+            {
+              label: 'Chưa / Đang xử lý',
+              data: sortedNames.map(function (n) { return officerCounts[n].active; }),
+              backgroundColor: '#f59e0b',
+              borderRadius: 4
+            }
+          ]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { stacked: true, beginAtZero: true, ticks: { stepSize: 1 } },
+            y: { stacked: true, ticks: { font: { size: 11.5, weight: '600' } } }
+          },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 12 } } }
+          }
+        }
+      });
+    }
+
+    // 3. Biểu đồ cột chồng số lượng văn bản theo từng tháng (T1 -> T12)
+    const monthCtx = document.getElementById('chartMonthlyStack');
+    if (monthCtx) {
+      const monthLabels = ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11', 'T12'];
+      const doneArr = new Array(12).fill(0);
+      const doingArr = new Array(12).fill(0);
+      const todoArr = new Array(12).fill(0);
+
+      docs.forEach(function (d) {
+        if (!d.issueDate) return;
+        const m = parseInt(String(d.issueDate).split('-')[1], 10);
+        if (m >= 1 && m <= 12) {
+          const idx = m - 1;
+          if (d.status === 'Đã xử lý') doneArr[idx]++;
+          else if (d.status === 'Đang xử lý') doingArr[idx]++;
+          else todoArr[idx]++;
+        }
+      });
+
+      charts.monthlyStack = new window.Chart(monthCtx, {
+        type: 'bar',
+        data: {
+          labels: monthLabels,
+          datasets: [
+            { label: 'Đã xử lý', data: doneArr, backgroundColor: '#10b981', borderRadius: 3 },
+            { label: 'Đang xử lý', data: doingArr, backgroundColor: '#3b82f6', borderRadius: 3 },
+            { label: 'Chưa xử lý', data: todoArr, backgroundColor: '#f59e0b', borderRadius: 3 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { stacked: true },
+            y: { stacked: true, beginAtZero: true, ticks: { stepSize: 1 } }
+          },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 12 } } }
+          }
+        }
+      });
+    }
+  }
+
+  /* ========================================================================
+     2. QUẢN LÝ SỔ VĂN BẢN (THAM MƯU & VĂN BẢN ĐI - TABLE DESKTOP / CARD MOBILE)
+     ======================================================================== */
+
+  function renderDocumentsView(container) {
+    const allScopedDocs = getScopedDocs();
+
+    // Lọc theo Sổ (Tham mưu vs Văn bản đi) trước để tính KPI của sổ đang chọn
+    const bookFilteredDocs = allScopedDocs.filter(function (d) {
+      if (ui.docBookFilter !== 'all' && d.book !== ui.docBookFilter) return false;
+      if (ui.onlyMyTasks && !isDocMine(d, ui.currentUser)) return false;
+      return true;
+    });
+
+    const kpis = computeDocKpis(bookFilteredDocs);
+
+    // Lọc chi tiết theo KPI, loại văn bản, người tham mưu, từ khóa
+    const filteredDocs = bookFilteredDocs
+      .filter(function (d) {
+        if (ui.docKpiFilter === 'todo' && d.status !== 'Chưa xử lý') return false;
+        if (ui.docKpiFilter === 'doing' && d.status !== 'Đang xử lý') return false;
+        if (ui.docKpiFilter === 'done' && d.status !== 'Đã xử lý') return false;
+        if (ui.docKpiFilter === 'overdue' && !isDocOverdue(d)) return false;
+
+        const docType = d.docType || SEED.classifyDocBySymbol(d.symbol);
+        if (ui.docTypeFilter !== 'all' && docType !== ui.docTypeFilter) return false;
+
+        if (ui.docDrafterFilter !== 'all') {
+          const res = resolveOfficer(d.drafterRaw, d.deptId);
+          const uid = res.user ? res.user.id : d.drafterRaw;
+          if (uid !== ui.docDrafterFilter) return false;
+        }
+
+        if (ui.docSearch.trim()) {
+          const q = ui.docSearch.trim().toLowerCase();
+          const res = resolveOfficer(d.drafterRaw, d.deptId);
+          const hay = (
+            (d.symbol || '') +
+            ' ' +
+            (d.summary || '') +
+            ' ' +
+            (d.recipient || '') +
+            ' ' +
+            docType +
+            ' ' +
+            res.fullLabel +
+            ' ' +
+            (d.drafterRaw || '')
+          ).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      })
+      .sort(function (a, b) {
+        return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+      });
+
+    // Tập hợp các loại văn bản hiện có để tạo bộ lọc chính xác
+    const docTypesSet = {};
+    allScopedDocs.forEach(function (d) {
+      const t = d.docType || SEED.classifyDocBySymbol(d.symbol);
+      docTypesSet[t] = (docTypesSet[t] || 0) + 1;
+    });
+    const docTypes = Object.keys(docTypesSet).sort();
+
+    const thamMuuCount = allScopedDocs.filter(function (d) { return d.book === 'tham_muu'; }).length;
+    const vbDiCount = allScopedDocs.filter(function (d) { return d.book === 'van_ban_di'; }).length;
+
+    const staffOptions = getScopedUsers()
+      .map(function (u) {
+        return (
+          '<option value="' +
+          esc(u.id) +
+          '"' +
+          (ui.docDrafterFilter === u.id ? ' selected' : '') +
+          '>Đ/c ' +
+          esc(u.fullName) +
+          ' (' +
+          esc(u.title) +
+          ')</option>'
+        );
+      })
+      .join('');
+
+    let html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Sổ văn bản</h2>' +
+      '<p class="page-subtitle">Theo dõi Sổ văn bản tham mưu & Sổ văn bản đi của <strong>' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      '</strong> (tự động nhận diện thể loại từ Số/Ký hiệu)</p>' +
+      '</div>' +
+      '<div class="page-actions">' +
+      '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">Xuất Excel (CSV)</button>' +
+      '<button type="button" class="btn btn-primary" id="btnOpenNewDoc">+ Vào sổ văn bản</button>' +
+      '</div>' +
+      '</div>';
+
+    // Thanh chuyển đổi 2 Sổ văn bản
+    html +=
+      '<div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<div class="book-tabs">' +
+      '<button type="button" class="book-tab' +
+      (ui.docBookFilter === 'all' ? ' active' : '') +
+      '" data-book="all">Tất cả hai sổ (' +
+      allScopedDocs.length +
+      ')</button>' +
+      '<button type="button" class="book-tab' +
+      (ui.docBookFilter === 'tham_muu' ? ' active' : '') +
+      '" data-book="tham_muu">Sổ văn bản tham mưu (' +
+      thamMuuCount +
+      ')</button>' +
+      '<button type="button" class="book-tab' +
+      (ui.docBookFilter === 'van_ban_di' ? ' active' : '') +
+      '" data-book="van_ban_di">Sổ văn bản đi của phòng (' +
+      vbDiCount +
+      ')</button>' +
+      '</div>' +
+      '<button type="button" class="my-task-toggle' +
+      (ui.onlyMyTasks ? ' active' : '') +
+      '" id="btnToggleMyDocs">★ Việc của tôi</button>' +
+      '</div>';
+
+    // 5 Thẻ KPI bấm để lọc trực tiếp
+    html += buildFiveKpiCardsHtml(kpis, ui.docKpiFilter);
+
+    // Khung bộ lọc & Danh sách văn bản
+    html +=
+      '<div class="panel">' +
+      '<div class="filter-toolbar">' +
+      '<div class="search-input-wrap">' +
+      '<span class="search-icon">🔍</span>' +
+      '<input type="text" id="docSearchInput" class="form-control" placeholder="Tìm số/ký hiệu (VD: 451/TTr-NV.IV), trích yếu, người tham mưu..." value="' +
+      esc(ui.docSearch) +
+      '">' +
+      '</div>' +
+      '<select id="docTypeSelect" class="form-control filter-select">' +
+      '<option value="all">Tất cả loại văn bản</option>' +
+      docTypes
+        .map(function (t) {
+          return (
+            '<option value="' +
+            esc(t) +
+            '"' +
+            (ui.docTypeFilter === t ? ' selected' : '') +
+            '>' +
+            esc(t) +
+            ' (' +
+            docTypesSet[t] +
+            ')</option>'
+          );
+        })
+        .join('') +
+      '</select>' +
+      '<select id="docDrafterSelect" class="form-control filter-select">' +
+      '<option value="all">Tất cả cán bộ tham mưu</option>' +
+      staffOptions +
+      '</select>' +
+      (ui.docKpiFilter !== 'all' || ui.docTypeFilter !== 'all' || ui.docDrafterFilter !== 'all' || ui.docSearch || ui.onlyMyTasks
+        ? '<button type="button" class="btn btn-sm btn-secondary" id="btnResetDocFilters">Xóa lọc</button>'
+        : '') +
+      '</div>' +
+      renderDocListHtml(filteredDocs) +
+      '</div>';
+
+    container.innerHTML = html;
+
+    // Bind events
+    container.querySelectorAll('.book-tab[data-book]').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        ui.docBookFilter = tab.getAttribute('data-book');
+        renderDocumentsView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-kpi-filter]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        const key = card.getAttribute('data-kpi-filter');
+        ui.docKpiFilter = ui.docKpiFilter === key && key !== 'all' ? 'all' : key;
+        renderDocumentsView(container);
+      });
+    });
+
+    document.getElementById('btnToggleMyDocs').addEventListener('click', function () {
+      ui.onlyMyTasks = !ui.onlyMyTasks;
+      renderDocumentsView(container);
+    });
+
+    const searchInput = document.getElementById('docSearchInput');
+    searchInput.addEventListener('input', function (e) {
+      ui.docSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderDocumentsView(container);
+      const newInput = document.getElementById('docSearchInput');
+      if (newInput) {
+        newInput.focus();
+        try { newInput.setSelectionRange(pos, pos); } catch (_) {}
+      }
+    });
+
+    document.getElementById('docTypeSelect').addEventListener('change', function (e) {
+      ui.docTypeFilter = e.target.value;
+      renderDocumentsView(container);
+    });
+
+    document.getElementById('docDrafterSelect').addEventListener('change', function (e) {
+      ui.docDrafterFilter = e.target.value;
+      renderDocumentsView(container);
+    });
+
+    const resetBtn = document.getElementById('btnResetDocFilters');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        ui.docKpiFilter = 'all';
+        ui.docTypeFilter = 'all';
+        ui.docDrafterFilter = 'all';
+        ui.docSearch = '';
+        ui.onlyMyTasks = false;
+        renderDocumentsView(container);
+      });
+    }
+
+    document.getElementById('btnOpenNewDoc').addEventListener('click', function () {
+      openDocModal(null);
+    });
+
+    document.getElementById('btnExportDocsCsv').addEventListener('click', function () {
+      exportDocsToCsv(filteredDocs);
+    });
+
+    bindDocRowEvents(container);
+  }
+
+  function renderStatusBadgeHtml(doc) {
+    const overdue = isDocOverdue(doc);
+    let cls = 'badge-todo';
+    if (doc.status === 'Đang xử lý') cls = 'badge-doing';
+    else if (doc.status === 'Đã xử lý') cls = 'badge-done';
+
+    let html = '<span class="badge-status ' + cls + '">' + esc(doc.status) + '</span>';
+    if (overdue) {
+      html += ' <span class="badge-status badge-overdue">Quá hạn</span>';
+    }
+    return html;
+  }
+
+  function renderDocListHtml(docs) {
+    if (!docs || docs.length === 0) {
+      return (
+        '<div style="padding:36px 20px;text-align:center;color:var(--text-muted)">' +
+        'Không có văn bản nào khớp điều kiện lọc hiện tại.' +
+        '</div>'
+      );
+    }
+
+    // 1. Desktop Table (>= 768px)
+    let tableRows = '';
+    // 2. Mobile Card View (< 768px)
+    let mobileCards = '';
+
+    docs.forEach(function (d) {
+      const docType = d.docType || SEED.classifyDocBySymbol(d.symbol);
+      const officer = resolveOfficer(d.drafterRaw, d.deptId);
+      const overdue = isDocOverdue(d);
+      const canFullEdit = canManageDept(ui.currentUser, d.deptId);
+      const isMine = isDocMine(d, ui.currentUser);
+      const canUpdateStatus = canFullEdit || isMine;
+      const bookLabel = d.book === 'tham_muu' ? 'Tham mưu' : 'VB đi phòng';
+      const urgentHtml =
+        d.urgency && d.urgency !== 'Thường'
+          ? '<span class="badge-urgent">' + esc(d.urgency) + '</span>'
+          : '';
+
+      // Nút chuyển trạng thái nhanh 1 chạm
+      let quickNextBtn = '';
+      if (canUpdateStatus && d.status !== 'Đã xử lý') {
+        const nextStatus = d.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Đã xử lý';
+        quickNextBtn =
+          '<button type="button" class="btn btn-sm btn-secondary" data-doc-advance="' +
+          esc(d.id) +
+          '" title="Chuyển nhanh sang ' +
+          esc(nextStatus) +
+          '">→ ' +
+          esc(nextStatus) +
+          '</button>';
+      }
+
+      tableRows +=
+        '<tr>' +
+        '<td>' +
+        '<div class="doc-symbol">' +
+        esc(d.symbol) +
+        urgentHtml +
+        '</div>' +
+        '<div style="margin-top:4px"><span class="doc-type-tag' +
+        (docType === 'Công văn' ? ' cong-van' : '') +
+        '">' +
+        esc(docType) +
+        '</span> <span style="font-size:11px;color:var(--text-muted)">• ' +
+        esc(bookLabel) +
+        (ui.scopeDeptId === 'ALL' ? ' (' + esc(d.deptId) + ')' : '') +
+        '</span></div>' +
+        '</td>' +
+        '<td style="min-width:250px">' +
+        '<div style="font-weight:600;color:var(--text-main);margin-bottom:3px">' +
+        esc(d.summary) +
+        '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-muted)">Nơi nhận: ' +
+        esc(d.recipient || '—') +
+        (d.note ? ' • <em>' + esc(d.note) + '</em>' : '') +
+        '</div>' +
+        '</td>' +
+        '<td style="white-space:nowrap">' +
+        '<div>BH: ' +
+        formatDateVN(d.issueDate) +
+        '</div>' +
+        '<div style="font-size:12px;color:' +
+        (overdue ? '#dc2626;font-weight:700' : 'var(--text-muted)') +
+        '">Hạn: ' +
+        formatDateVN(d.deadline) +
+        '</div>' +
+        '</td>' +
+        '<td>' +
+        '<span class="officer-display">' +
+        esc(officer.nameWithPrefix) +
+        '</span>' +
+        '<span class="officer-title-sub">' +
+        esc(officer.title) +
+        '</span>' +
+        '</td>' +
+        '<td>' +
+        renderStatusBadgeHtml(d) +
+        '</td>' +
+        '<td>' +
+        '<div class="row-actions">' +
+        '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
+        esc(d.id) +
+        '" title="Gắn thẻ văn bản này vào phòng Chat để trao đổi">💬 Trao đổi</button>' +
+        quickNextBtn +
+        (canFullEdit || isMine
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
+            esc(d.id) +
+            '">Sửa</button>'
+          : '') +
+        (canFullEdit
+          ? '<button type="button" class="btn btn-sm btn-danger" data-doc-del="' +
+            esc(d.id) +
+            '">Xóa</button>'
+          : '') +
+        '</div>' +
+        '</td>' +
+        '</tr>';
+
+      const cardStateCls = overdue
+        ? 'is-overdue'
+        : d.status === 'Đang xử lý'
+        ? 'is-doing'
+        : d.status === 'Chưa xử lý'
+        ? 'is-todo'
+        : '';
+
+      mobileCards +=
+        '<div class="doc-mobile-card ' +
+        cardStateCls +
+        '">' +
+        '<div class="doc-card-top">' +
+        '<div><span class="doc-symbol">' +
+        esc(d.symbol) +
+        '</span> ' +
+        urgentHtml +
+        ' <span class="doc-type-tag' +
+        (docType === 'Công văn' ? ' cong-van' : '') +
+        '">' +
+        esc(docType) +
+        '</span></div>' +
+        '<div>' +
+        renderStatusBadgeHtml(d) +
+        '</div>' +
+        '</div>' +
+        '<div class="doc-card-summary">' +
+        esc(d.summary) +
+        '</div>' +
+        '<div class="doc-card-meta">' +
+        '<div><strong>Sổ:</strong> ' +
+        esc(bookLabel) +
+        '</div>' +
+        '<div><strong>Ban hành:</strong> ' +
+        formatDateVN(d.issueDate) +
+        '</div>' +
+        '<div style="grid-column:span 2"><strong>Cán bộ:</strong> ' +
+        esc(officer.fullLabel) +
+        '</div>' +
+        '<div style="grid-column:span 2;color:' +
+        (overdue ? '#dc2626;font-weight:700' : 'inherit') +
+        '"><strong>Hạn xử lý:</strong> ' +
+        formatDateVN(d.deadline) +
+        '</div>' +
+        '</div>' +
+        '<div class="doc-card-actions">' +
+        '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
+        esc(d.id) +
+        '">💬 Trao đổi</button>' +
+        '<div class="row-actions">' +
+        quickNextBtn +
+        (canFullEdit || isMine
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
+            esc(d.id) +
+            '">Sửa</button>'
+          : '') +
+        (canFullEdit
+          ? '<button type="button" class="btn btn-sm btn-danger" data-doc-del="' +
+            esc(d.id) +
+            '">Xóa</button>'
+          : '') +
+        '</div>' +
+        '</div>' +
+        '</div>';
+    });
+
+    return (
+      '<div class="table-responsive desktop-table-only">' +
+      '<table class="data-table">' +
+      '<thead><tr>' +
+      '<th>Số / Ký hiệu & Loại</th>' +
+      '<th>Trích yếu nội dung & Nơi nhận</th>' +
+      '<th>Ngày BH / Hạn</th>' +
+      '<th>Người tham mưu</th>' +
+      '<th>Trạng thái</th>' +
+      '<th>Thao tác</th>' +
+      '</tr></thead>' +
+      '<tbody>' +
+      tableRows +
+      '</tbody>' +
+      '</table>' +
+      '</div>' +
+      '<div class="mobile-cards-list">' +
+      mobileCards +
+      '</div>'
+    );
+  }
+
+  function bindDocRowEvents(rootEl) {
+    // Nút Trao đổi -> Gắn thẻ văn bản vào Chat của đúng phòng đó
+    rootEl.querySelectorAll('[data-doc-chat]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const docId = btn.getAttribute('data-doc-chat');
+        const doc = db.documents.find(function (x) { return x.id === docId; });
+        if (!doc) return;
+        ui.chatRoomDeptId = doc.deptId;
+        ui.chatAttachedDoc = {
+          id: doc.id,
+          symbol: doc.symbol,
+          docType: doc.docType || SEED.classifyDocBySymbol(doc.symbol),
+          summary: doc.summary,
+          status: doc.status
+        };
+        switchTab('chat');
+        setTimeout(function () {
+          const input = document.getElementById('chatMessageInput');
+          if (input) input.focus();
+        }, 80);
+      });
+    });
+
+    // Nút Chuyển nhanh tiến độ
+    rootEl.querySelectorAll('[data-doc-advance]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const docId = btn.getAttribute('data-doc-advance');
+        const doc = db.documents.find(function (x) { return x.id === docId; });
+        if (!doc) return;
+        doc.status = doc.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Đã xử lý';
+        saveAndRender();
+        showToast('Đã cập nhật ' + doc.symbol + ' → ' + doc.status);
+      });
+    });
+
+    // Nút Sửa
+    rootEl.querySelectorAll('[data-doc-edit]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const docId = btn.getAttribute('data-doc-edit');
+        const doc = db.documents.find(function (x) { return x.id === docId; });
+        if (doc) openDocModal(doc);
+      });
+    });
+
+    // Nút Xóa
+    rootEl.querySelectorAll('[data-doc-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const docId = btn.getAttribute('data-doc-del');
+        const doc = db.documents.find(function (x) { return x.id === docId; });
+        if (!doc) return;
+        if (!canManageDept(ui.currentUser, doc.deptId)) {
+          showToast('Bạn không có quyền xóa văn bản này.', 'error');
+          return;
+        }
+        if (window.confirm('Xác nhận xóa văn bản số ' + doc.symbol + ' khỏi sổ?')) {
+          db.documents = db.documents.filter(function (x) { return x.id !== docId; });
+          saveAndRender();
+          showToast('Đã xóa văn bản ' + doc.symbol);
+        }
+      });
+    });
+  }
+
+  function openDocModal(existingDoc) {
+    const isEdit = !!existingDoc;
+    const targetDeptId = existingDoc
+      ? existingDoc.deptId
+      : ui.scopeDeptId === 'ALL'
+      ? 'NV.IV'
+      : ui.scopeDeptId;
+
+    const canAssignAnyone = canManageDept(ui.currentUser, targetDeptId);
+    const deptUsers = db.users.filter(function (u) {
+      return u.deptId === targetDeptId && u.active !== false;
+    });
+
+    const curResolved = existingDoc ? resolveOfficer(existingDoc.drafterRaw, targetDeptId) : null;
+    const selectedUserId = curResolved && curResolved.user
+      ? curResolved.user.id
+      : ui.currentUser.id;
+
+    const defaultBook = existingDoc
+      ? existingDoc.book
+      : ui.docBookFilter === 'van_ban_di'
+      ? 'van_ban_di'
+      : 'tham_muu';
+
+    const defaultSymbol = existingDoc
+      ? existingDoc.symbol
+      : defaultBook === 'tham_muu'
+      ? '475/TTr-' + targetDeptId
+      : '70/' + targetDeptId;
+
+    const initialType = SEED.classifyDocBySymbol(defaultSymbol);
+
+    const staffSelectHtml = canAssignAnyone
+      ? '<select id="modalDocDrafter" class="form-control">' +
+        deptUsers
+          .map(function (u) {
+            return (
+              '<option value="' +
+              esc(u.id) +
+              '"' +
+              (u.id === selectedUserId ? ' selected' : '') +
+              '>Đ/c ' +
+              esc(u.fullName) +
+              ' – ' +
+              esc(u.title) +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      : '<input type="text" class="form-control" disabled value="Đ/c ' +
+        esc(ui.currentUser.fullName) +
+        ' – ' +
+        esc(ui.currentUser.title) +
+        '">' +
+        '<input type="hidden" id="modalDocDrafter" value="' +
+        esc(ui.currentUser.id) +
+        '">';
+
+    const bodyHtml =
+      '<div id="modalLeaveConflictAlert" class="hidden"></div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Phân loại Sổ văn bản</label>' +
+      '<select id="modalDocBook" class="form-control">' +
+      '<option value="tham_muu"' +
+      (defaultBook === 'tham_muu' ? ' selected' : '') +
+      '>Sổ văn bản tham mưu (Trình Lãnh đạo tỉnh/TTr)</option>' +
+      '<option value="van_ban_di"' +
+      (defaultBook === 'van_ban_di' ? ' selected' : '') +
+      '>Sổ văn bản đi của phòng (' +
+      esc(targetDeptId) +
+      ')</option>' +
+      '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Số / Ký hiệu văn bản *</label>' +
+      '<input type="text" id="modalDocSymbol" class="form-control" value="' +
+      esc(defaultSymbol) +
+      '" placeholder="VD: 475/TTr-NV.IV hoặc 468/KL-TTr">' +
+      '<div style="margin-top:4px;font-size:11.5px;color:var(--brand-primary)">Tự động phân loại: <strong id="modalAutoTypePreview">' +
+      esc(initialType) +
+      '</strong></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Trích yếu nội dung văn bản *</label>' +
+      '<textarea id="modalDocSummary" class="form-control" rows="3" placeholder="Nhập trích yếu nội dung văn bản...">' +
+      esc(existingDoc ? existingDoc.summary : '') +
+      '</textarea>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Người tham mưu / Xử lý</label>' +
+      staffSelectHtml +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Độ khẩn</label>' +
+      '<select id="modalDocUrgency" class="form-control">' +
+      ['Thường', 'Khẩn', 'Thượng khẩn', 'Hỏa tốc']
+        .map(function (u) {
+          const sel = existingDoc && existingDoc.urgency === u ? ' selected' : '';
+          return '<option value="' + u + '"' + sel + '>' + u + '</option>';
+        })
+        .join('') +
+      '</select>' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Ngày văn bản / Giao việc</label>' +
+      '<input type="date" id="modalDocIssueDate" class="form-control" value="' +
+      esc(existingDoc ? existingDoc.issueDate : getTodayISO()) +
+      '">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Hạn xử lý hoàn thành</label>' +
+      '<input type="date" id="modalDocDeadline" class="form-control" value="' +
+      esc(existingDoc ? existingDoc.deadline : getTodayISO()) +
+      '">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Nơi nhận</label>' +
+      '<input type="text" id="modalDocRecipient" class="form-control" value="' +
+      esc(existingDoc ? existingDoc.recipient : 'Lãnh đạo Thanh tra tỉnh') +
+      '">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Trạng thái tiến độ</label>' +
+      '<select id="modalDocStatus" class="form-control">' +
+      ['Chưa xử lý', 'Đang xử lý', 'Đã xử lý']
+        .map(function (st) {
+          const sel = existingDoc && existingDoc.status === st ? ' selected' : '';
+          return '<option value="' + st + '"' + sel + '>' + st + '</option>';
+        })
+        .join('') +
+      '</select>' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0">' +
+      '<label class="form-label">Ghi chú / Ý kiến chỉ đạo</label>' +
+      '<input type="text" id="modalDocNote" class="form-control" value="' +
+      esc(existingDoc ? existingDoc.note || '' : '') +
+      '" placeholder="Ghi chú tiến độ hoặc bút phê giao việc...">' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="modalDocCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="modalDocSave">' +
+      (isEdit ? 'Lưu cập nhật' : 'Lưu vào sổ') +
+      '</button>';
+
+    openModal(isEdit ? 'Cập nhật / Điều chuyển văn bản' : 'Vào sổ & Giao xử lý văn bản mới', bodyHtml, footerHtml);
+
+    const symInput = document.getElementById('modalDocSymbol');
+    const previewEl = document.getElementById('modalAutoTypePreview');
+    const drafterEl = document.getElementById('modalDocDrafter');
+    const issueEl = document.getElementById('modalDocIssueDate');
+    const deadlineEl = document.getElementById('modalDocDeadline');
+    const conflictAlertEl = document.getElementById('modalLeaveConflictAlert');
+
+    symInput.addEventListener('input', function () {
+      previewEl.textContent = SEED.classifyDocBySymbol(symInput.value);
+    });
+
+    // Kiểm tra xung đột lịch nghỉ phép của người được giao việc ngay thời gian thực
+    function refreshLeaveWarning() {
+      const uid = drafterEl.value;
+      const conflict = checkOfficerLeaveConflict(uid, issueEl.value, deadlineEl.value);
+      if (conflict) {
+        const u = db.users.find(function (x) { return x.id === uid; });
+        const meta = getLeaveTypeMeta(conflict.leaveType);
+        conflictAlertEl.className = 'alert-box alert-warning';
+        conflictAlertEl.innerHTML =
+          '<div><strong>⚠️ Cảnh báo quân số nghỉ phép:</strong> Đ/c <strong>' +
+          esc(u ? u.fullName : uid) +
+          '</strong> có lịch <strong>' +
+          esc(meta.label) +
+          ' (' +
+          esc(conflict.status) +
+          ')</strong> từ <strong>' +
+          formatDateVN(conflict.startDate) +
+          '</strong> đến <strong>' +
+          formatDateVN(conflict.endDate) +
+          '</strong>. Trưởng phòng lưu ý cân nhắc nhân sự thay thế nếu văn bản gấp!</div>';
+      } else {
+        conflictAlertEl.className = 'hidden';
+        conflictAlertEl.innerHTML = '';
+      }
+    }
+
+    drafterEl.addEventListener('change', refreshLeaveWarning);
+    issueEl.addEventListener('change', refreshLeaveWarning);
+    deadlineEl.addEventListener('change', refreshLeaveWarning);
+    refreshLeaveWarning();
+
+    document.getElementById('modalDocCancel').addEventListener('click', closeModal);
+    document.getElementById('modalDocSave').addEventListener('click', function () {
+      const symbol = symInput.value.trim();
+      const summary = document.getElementById('modalDocSummary').value.trim();
+      if (!symbol || !summary) {
+        showToast('Vui lòng nhập đầy đủ Số/Ký hiệu và Trích yếu văn bản.', 'error');
+        return;
+      }
+
+      const chosenUser = db.users.find(function (u) { return u.id === drafterEl.value; });
+      const drafterShort = chosenUser
+        ? (chosenUser.shortNames && chosenUser.shortNames[0]) || chosenUser.fullName
+        : drafterEl.value;
+
+      const payload = {
+        id: existingDoc ? existingDoc.id : 'doc_' + Date.now(),
+        deptId: targetDeptId,
+        book: document.getElementById('modalDocBook').value,
+        symbol: symbol,
+        docType: SEED.classifyDocBySymbol(symbol),
+        issueDate: issueEl.value || getTodayISO(),
+        deadline: deadlineEl.value || getTodayISO(),
+        summary: summary,
+        recipient: document.getElementById('modalDocRecipient').value.trim(),
+        drafterRaw: drafterShort,
+        urgency: document.getElementById('modalDocUrgency').value,
+        status: document.getElementById('modalDocStatus').value,
+        note: document.getElementById('modalDocNote').value.trim()
+      };
+
+      if (isEdit) {
+        db.documents = db.documents.map(function (d) {
+          return d.id === existingDoc.id ? payload : d;
+        });
+      } else {
+        db.documents.unshift(payload);
+      }
+
+      closeModal();
+      saveAndRender();
+      showToast((isEdit ? 'Đã cập nhật ' : 'Đã thêm mới ') + payload.symbol + ' (' + payload.docType + ')');
+    });
+  }
+
+  function exportDocsToCsv(docs) {
+    const headers = ['Số/Ký hiệu', 'Loại văn bản', 'Sổ', 'Phòng', 'Ngày ban hành', 'Hạn xử lý', 'Trích yếu', 'Người tham mưu', 'Chức danh', 'Trạng thái'];
+    const rows = docs.map(function (d) {
+      const off = resolveOfficer(d.drafterRaw, d.deptId);
+      const cols = [
+        d.symbol,
+        d.docType || SEED.classifyDocBySymbol(d.symbol),
+        d.book === 'tham_muu' ? 'Sổ tham mưu' : 'Sổ VB đi phòng',
+        d.deptId,
+        d.issueDate,
+        d.deadline,
+        d.summary,
+        off.nameWithPrefix,
+        off.title,
+        d.status
+      ];
+      return cols
+        .map(function (c) {
+          return '"' + String(c || '').replace(/"/g, '""') + '"';
+        })
+        .join(',');
+    });
+    const csvContent = '\uFEFF' + headers.join(',') + '\n' + rows.join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'So_Van_Ban_' + ui.scopeDeptId + '_2026.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Đã xuất tệp Excel CSV (' + docs.length + ' văn bản)');
+  }
+
+  /* ========================================================================
+     3. PHÂN CÔNG CÔNG VIỆC (BẢNG KANBAN TIẾN ĐỘ & CẢNH BÁO NGHỈ PHÉP)
+     ======================================================================== */
+
+  function renderTasksView(container) {
+    const docs = getScopedDocs().filter(function (d) {
+      if (ui.onlyMyTasks && !isDocMine(d, ui.currentUser)) return false;
+      return true;
+    });
+
+    const cols = [
+      { status: 'Chưa xử lý', title: 'Chưa xử lý', badgeCls: 'badge-todo' },
+      { status: 'Đang xử lý', title: 'Đang xử lý', badgeCls: 'badge-doing' },
+      { status: 'Đã xử lý', title: 'Đã xử lý (Gần đây)', badgeCls: 'badge-done' }
+    ];
+
+    let html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Phân công & Điều hành công việc</h2>' +
+      '<p class="page-subtitle">Theo dõi tiến độ xử lý văn bản theo 3 bước và kiểm tra quân số trước khi giao việc gấp</p>' +
+      '</div>' +
+      '<div class="page-actions">' +
+      '<button type="button" class="my-task-toggle' +
+      (ui.onlyMyTasks ? ' active' : '') +
+      '" id="kanbanMyTaskBtn">★ Việc của tôi</button>' +
+      '<button type="button" class="btn btn-primary" id="kanbanAssignBtn">+ Giao việc / Văn bản mới</button>' +
+      '</div>' +
+      '</div>';
+
+    html += '<div class="kanban-grid">';
+    cols.forEach(function (col) {
+      let colDocs = docs
+        .filter(function (d) { return d.status === col.status; })
+        .sort(function (a, b) {
+          return String(a.deadline || '').localeCompare(String(b.deadline || ''));
+        });
+      const totalInCol = colDocs.length;
+      if (col.status === 'Đã xử lý') {
+        colDocs = colDocs.slice(-10).reverse();
+      }
+
+      html +=
+        '<div class="kanban-col">' +
+        '<div class="kanban-col-header">' +
+        '<span>' +
+        esc(col.title) +
+        '</span>' +
+        '<span class="badge-status ' +
+        col.badgeCls +
+        '">' +
+        totalInCol +
+        '</span>' +
+        '</div>' +
+        '<div class="kanban-cards">';
+
+      if (colDocs.length === 0) {
+        html += '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12.5px">Không có đầu việc nào</div>';
+      } else {
+        colDocs.forEach(function (d) {
+          const off = resolveOfficer(d.drafterRaw, d.deptId);
+          const overdue = isDocOverdue(d);
+          const conflict = d.status !== 'Đã xử lý' && off.user
+            ? checkOfficerLeaveConflict(off.user.id, getTodayISO(), getTodayISO())
+            : null;
+
+          html +=
+            '<div class="kanban-item" style="' +
+            (overdue ? 'border-left:4px solid #dc2626' : '') +
+            '">' +
+            '<div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:5px">' +
+            '<span class="doc-symbol">' +
+            esc(d.symbol) +
+            '</span>' +
+            (overdue
+              ? '<span class="badge-status badge-overdue">Quá hạn</span>'
+              : '<span class="doc-type-tag">' + esc(d.docType || SEED.classifyDocBySymbol(d.symbol)) + '</span>') +
+            '</div>' +
+            '<div style="font-weight:600;font-size:13px;margin-bottom:8px">' +
+            esc(d.summary) +
+            '</div>' +
+            '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">' +
+            '👤 <strong>' +
+            esc(off.nameWithPrefix) +
+            '</strong> <span style="color:var(--text-muted)">(' +
+            esc(off.title) +
+            ')</span>' +
+            '</div>' +
+            (conflict
+              ? '<div style="font-size:11px;background:#fffbeb;color:#b45309;padding:4px 7px;border-radius:6px;margin-bottom:7px;border:1px solid #fde68a">⚠️ Cán bộ đang nghỉ/công tác đến ' +
+                formatDateVN(conflict.endDate) +
+                '</div>'
+              : '') +
+            '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--text-muted);padding-top:6px;border-top:1px dashed #e2e8f0">' +
+            '<span>Hạn: <strong style="color:' +
+            (overdue ? '#dc2626' : 'var(--text-secondary)') +
+            '">' +
+            formatDateVN(d.deadline) +
+            '</strong></span>' +
+            '<div class="row-actions">' +
+            '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
+            esc(d.id) +
+            '">💬</button>' +
+            (d.status !== 'Đã xử lý' && (canManageDept(ui.currentUser, d.deptId) || isDocMine(d, ui.currentUser))
+              ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-advance="' +
+                esc(d.id) +
+                '">Tiến độ →</button>'
+              : '') +
+            (canManageDept(ui.currentUser, d.deptId)
+              ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
+                esc(d.id) +
+                '">Giao lại</button>'
+              : '') +
+            '</div>' +
+            '</div>' +
+            '</div>';
+        });
+      }
+
+      html += '</div></div>';
+    });
+    html += '</div>';
+
+    container.innerHTML = html;
+
+    document.getElementById('kanbanMyTaskBtn').addEventListener('click', function () {
+      ui.onlyMyTasks = !ui.onlyMyTasks;
+      renderTasksView(container);
+    });
+    document.getElementById('kanbanAssignBtn').addEventListener('click', function () {
+      openDocModal(null);
+    });
+    bindDocRowEvents(container);
+  }
+
+  /* ========================================================================
+     4. QUẢN LÝ LỊCH NGHỈ PHÉP CỦA PHÒNG (4 THẺ QUÂN SỐ + TIMELINE THÁNG + DUYỆT)
+     ======================================================================== */
+
+  function renderLeavesView(container) {
+    const staffList = getScopedUsers().filter(function (u) { return u.active !== false; });
+    const leaves = getScopedLeaves();
+    const today = getTodayISO();
+
+    const onLeaveToday = leaves.filter(function (lv) {
+      return lv.status === 'Đã duyệt' && lv.startDate <= today && lv.endDate >= today;
+    });
+    const pendingLeaves = leaves.filter(function (lv) {
+      return lv.status === 'Chờ duyệt';
+    });
+
+    const avgRemaining =
+      staffList.length > 0
+        ? (
+            staffList.reduce(function (sum, u) {
+              return sum + calcRemainingAnnualLeave(u);
+            }, 0) / staffList.length
+          ).toFixed(1)
+        : '0.0';
+
+    const year = ui.leaveYear;
+    const month = ui.leaveMonth; // 1..12
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const monthStr = String(month).padStart(2, '0');
+
+    let html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Quản lý Lịch nghỉ phép & Quân số phòng</h2>' +
+      '<p class="page-subtitle">Theo dõi quân số trực quan trước khi giao văn bản gấp • Tự động khấu trừ quỹ phép năm khi phê duyệt</p>' +
+      '</div>' +
+      '<div class="page-actions">' +
+      '<button type="button" class="btn btn-primary" id="btnNewLeaveReq">+ Đăng ký nghỉ phép</button>' +
+      '</div>' +
+      '</div>';
+
+    // 4 Thẻ thống kê quân số
+    html +=
+      '<div class="kpi-grid-4">' +
+      '<div class="kpi-card">' +
+      '<div class="kpi-label">Tổng nhân sự phòng</div>' +
+      '<div class="kpi-value">' +
+      staffList.length +
+      '</div>' +
+      '<div class="kpi-foot">' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      '</div>' +
+      '</div>' +
+      '<div class="kpi-card kpi-doing">' +
+      '<div class="kpi-label">Đang nghỉ phép hôm nay</div>' +
+      '<div class="kpi-value">' +
+      onLeaveToday.length +
+      '</div>' +
+      '<div class="kpi-foot">Ngày ' +
+      formatDateVN(today) +
+      ' (Có mặt: ' +
+      Math.max(0, staffList.length - onLeaveToday.length) +
+      ')</div>' +
+      '</div>' +
+      '<div class="kpi-card kpi-todo">' +
+      '<div class="kpi-label">Đăng ký chờ duyệt</div>' +
+      '<div class="kpi-value">' +
+      pendingLeaves.length +
+      '</div>' +
+      '<div class="kpi-foot">Chờ Lãnh đạo phòng phê duyệt</div>' +
+      '</div>' +
+      '<div class="kpi-card kpi-done">' +
+      '<div class="kpi-label">Quỹ phép năm còn lại bình quân</div>' +
+      '<div class="kpi-value">' +
+      avgRemaining +
+      ' <span style="font-size:14px;font-weight:600">ngày</span></div>' +
+      '<div class="kpi-foot">Tự động trừ khi đơn phép năm được duyệt</div>' +
+      '</div>' +
+      '</div>';
+
+    // Bảng lịch nghỉ theo tháng (Timeline trực quan)
+    html +=
+      '<div class="panel">' +
+      '<div class="panel-header">' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="btnPrevMonth">◀</button>' +
+      '<h3 class="panel-title">Bảng lịch nghỉ trực quan — Tháng ' +
+      monthStr +
+      '/' +
+      year +
+      '</h3>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="btnNextMonth">▶</button>' +
+      '</div>' +
+      '<div class="timeline-legend">' +
+      '<span class="legend-item"><span class="legend-swatch swatch-annual"></span>Phép năm (P)</span>' +
+      '<span class="legend-item"><span class="legend-swatch swatch-personal"></span>Việc riêng (VR)</span>' +
+      '<span class="legend-item"><span class="legend-swatch swatch-sick"></span>Ốm/Thai sản (Ô)</span>' +
+      '<span class="legend-item"><span class="legend-swatch swatch-trip"></span>Công tác/Học tập (CT)</span>' +
+      '<span class="legend-item"><span class="legend-swatch swatch-pending"></span>Chờ duyệt (?)</span>' +
+      '</div>' +
+      '</div>' +
+      '<div class="timeline-scroll">' +
+      '<table class="timeline-table">' +
+      '<thead><tr>' +
+      '<th class="sticky-staff">Cán bộ / Chức danh (Phép còn)</th>';
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dd = String(d).padStart(2, '0');
+      const iso = year + '-' + monthStr + '-' + dd;
+      const dow = new Date(year, month - 1, d).getDay(); // 0 CN, 6 T7
+      const isWeekend = dow === 0 || dow === 6;
+      const isToday = iso === today;
+      const dowLabel = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][dow];
+      html +=
+        '<th class="day-col' +
+        (isWeekend ? ' day-weekend' : '') +
+        (isToday ? ' day-today' : '') +
+        '">' +
+        '<div>' +
+        d +
+        '</div><div style="font-size:9.5px;font-weight:500">' +
+        dowLabel +
+        '</div></th>';
+    }
+    html += '</tr></thead><tbody>';
+
+    staffList.forEach(function (u) {
+      const rem = calcRemainingAnnualLeave(u);
+      const userLeaves = leaves.filter(function (lv) {
+        return lv.userId === u.id && lv.status !== 'Từ chối';
+      });
+
+      html +=
+        '<tr>' +
+        '<td class="sticky-staff">' +
+        '<div style="font-weight:700;color:var(--text-main)">Đ/c ' +
+        esc(u.fullName) +
+        '</div>' +
+        '<div style="font-size:11px;color:var(--text-muted);display:flex;justify-content:space-between">' +
+        '<span>' +
+        esc(u.title) +
+        '</span>' +
+        '<strong style="color:var(--brand-primary)">Còn ' +
+        rem +
+        '/' +
+        (u.annualQuota || 12) +
+        'P</strong>' +
+        '</div>' +
+        '</td>';
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dd = String(d).padStart(2, '0');
+        const iso = year + '-' + monthStr + '-' + dd;
+        const dow = new Date(year, month - 1, d).getDay();
+        const isWeekend = dow === 0 || dow === 6;
+        const isToday = iso === today;
+
+        const hit = userLeaves.find(function (lv) {
+          return lv.startDate <= iso && lv.endDate >= iso;
+        });
+
+        let cellInner = '';
+        if (hit) {
+          const meta = getLeaveTypeMeta(hit.leaveType);
+          const cls = hit.status === 'Chờ duyệt' ? 'pending' : hit.leaveType;
+          const tip =
+            'Đ/c ' +
+            u.fullName +
+            ' • ' +
+            meta.label +
+            ' (' +
+            hit.status +
+            '): ' +
+            formatDateVN(hit.startDate) +
+            ' - ' +
+            formatDateVN(hit.endDate) +
+            ' | ' +
+            hit.reason;
+          cellInner =
+            '<div class="leave-cell-bar ' +
+            cls +
+            '" title="' +
+            esc(tip) +
+            '">' +
+            (hit.status === 'Chờ duyệt' ? '?' : meta.short) +
+            '</div>';
+        }
+
+        html +=
+          '<td class="' +
+          (isWeekend ? 'day-weekend ' : '') +
+          (isToday ? 'day-today' : '') +
+          '">' +
+          cellInner +
+          '</td>';
+      }
+
+      html += '</tr>';
+    });
+
+    html += '</tbody></table></div></div>';
+
+    // Danh sách đơn xin nghỉ phép & Phê duyệt (Desktop Table + Mobile Card View)
+    const sortedLeaves = leaves.slice().sort(function (a, b) {
+      const aPend = a.status === 'Chờ duyệt' ? 0 : 1;
+      const bPend = b.status === 'Chờ duyệt' ? 0 : 1;
+      if (aPend !== bPend) return aPend - bPend;
+      return String(b.startDate || '').localeCompare(String(a.startDate || ''));
+    });
+
+    html +=
+      '<div class="panel">' +
+      '<div class="panel-header">' +
+      '<h3 class="panel-title">Danh sách Đơn đăng ký nghỉ phép & Công tác (' +
+      sortedLeaves.length +
+      ')</h3>' +
+      '</div>' +
+      renderLeaveRequestsHtml(sortedLeaves) +
+      '</div>';
+
+    container.innerHTML = html;
+
+    document.getElementById('btnPrevMonth').addEventListener('click', function () {
+      ui.leaveMonth--;
+      if (ui.leaveMonth < 1) {
+        ui.leaveMonth = 12;
+        ui.leaveYear--;
+      }
+      renderLeavesView(container);
+    });
+
+    document.getElementById('btnNextMonth').addEventListener('click', function () {
+      ui.leaveMonth++;
+      if (ui.leaveMonth > 12) {
+        ui.leaveMonth = 1;
+        ui.leaveYear++;
+      }
+      renderLeavesView(container);
+    });
+
+    document.getElementById('btnNewLeaveReq').addEventListener('click', openNewLeaveModal);
+
+    // Gắn sự kiện Duyệt / Từ chối / Xóa đơn nghỉ phép
+    container.querySelectorAll('[data-leave-approve]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        handleLeaveDecision(btn.getAttribute('data-leave-approve'), 'Đã duyệt');
+      });
+    });
+
+    container.querySelectorAll('[data-leave-reject]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        handleLeaveDecision(btn.getAttribute('data-leave-reject'), 'Từ chối');
+      });
+    });
+
+    container.querySelectorAll('[data-leave-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const id = btn.getAttribute('data-leave-del');
+        if (window.confirm('Xóa đơn đăng ký nghỉ phép này?')) {
+          db.leaves = db.leaves.filter(function (x) { return x.id !== id; });
+          saveAndRender();
+          showToast('Đã xóa đơn đăng ký nghỉ phép.');
+        }
+      });
+    });
+  }
+
+  function renderLeaveRequestsHtml(list) {
+    if (!list.length) {
+      return '<div style="padding:28px;text-align:center;color:var(--text-muted)">Chưa có đơn đăng ký nghỉ phép nào.</div>';
+    }
+
+    let rows = '';
+    let cards = '';
+
+    list.forEach(function (lv) {
+      const u = db.users.find(function (x) { return x.id === lv.userId; });
+      const nameStr = u ? 'Đ/c ' + u.fullName : lv.userId;
+      const titleStr = u ? u.title : '';
+      const meta = getLeaveTypeMeta(lv.leaveType);
+      const canApprove = canManageDept(ui.currentUser, lv.deptId);
+      const isOwner = ui.currentUser && ui.currentUser.id === lv.userId;
+
+      let stBadge = '<span class="badge-status badge-todo">Chờ duyệt</span>';
+      if (lv.status === 'Đã duyệt') stBadge = '<span class="badge-status badge-done">Đã duyệt</span>';
+      else if (lv.status === 'Từ chối') stBadge = '<span class="badge-status badge-overdue">Từ chối</span>';
+
+      const actionBtns =
+        (canApprove && lv.status === 'Chờ duyệt'
+          ? '<button type="button" class="btn btn-sm btn-success" data-leave-approve="' +
+            esc(lv.id) +
+            '">✓ Duyệt</button> ' +
+            '<button type="button" class="btn btn-sm btn-danger" data-leave-reject="' +
+            esc(lv.id) +
+            '">✕ Từ chối</button> '
+          : '') +
+        ((isOwner && lv.status === 'Chờ duyệt') || canApprove
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-leave-del="' +
+            esc(lv.id) +
+            '">Xóa</button>'
+          : '');
+
+      rows +=
+        '<tr>' +
+        '<td><div class="officer-display">' +
+        esc(nameStr) +
+        '</div><span class="officer-title-sub">' +
+        esc(titleStr) +
+        '</span></td>' +
+        '<td><strong>' +
+        esc(meta.label) +
+        '</strong>' +
+        (meta.deductQuota ? '<div style="font-size:11px;color:var(--brand-primary)">Trừ quỹ phép năm</div>' : '') +
+        '</td>' +
+        '<td style="white-space:nowrap">' +
+        formatDateVN(lv.startDate) +
+        ' → ' +
+        formatDateVN(lv.endDate) +
+        '<div><strong>' +
+        lv.days +
+        ' ngày</strong></div></td>' +
+        '<td>' +
+        esc(lv.reason) +
+        '</td>' +
+        '<td>' +
+        stBadge +
+        (lv.approvedBy ? '<div style="font-size:11px;color:var(--text-muted);margin-top:3px">Bởi: ' + esc(lv.approvedBy) + '</div>' : '') +
+        '</td>' +
+        '<td><div class="row-actions">' +
+        actionBtns +
+        '</div></td>' +
+        '</tr>';
+
+      cards +=
+        '<div class="doc-mobile-card ' +
+        (lv.status === 'Chờ duyệt' ? 'is-todo' : '') +
+        '">' +
+        '<div class="doc-card-top">' +
+        '<div><strong>' +
+        esc(nameStr) +
+        '</strong> <span style="font-size:11.5px;color:var(--text-muted)">(' +
+        esc(titleStr) +
+        ')</span></div>' +
+        stBadge +
+        '</div>' +
+        '<div style="font-weight:700;color:var(--brand-primary-dark);margin-bottom:4px">' +
+        esc(meta.label) +
+        ' • ' +
+        lv.days +
+        ' ngày</div>' +
+        '<div class="doc-card-meta">' +
+        '<div><strong>Từ:</strong> ' +
+        formatDateVN(lv.startDate) +
+        '</div>' +
+        '<div><strong>Đến:</strong> ' +
+        formatDateVN(lv.endDate) +
+        '</div>' +
+        '<div style="grid-column:span 2"><strong>Lý do:</strong> ' +
+        esc(lv.reason) +
+        '</div>' +
+        '</div>' +
+        '<div class="doc-card-actions"><div class="row-actions">' +
+        actionBtns +
+        '</div></div>' +
+        '</div>';
+    });
+
+    return (
+      '<div class="table-responsive desktop-table-only">' +
+      '<table class="data-table">' +
+      '<thead><tr><th>Cán bộ</th><th>Loại nghỉ</th><th>Thời gian & Số ngày</th><th>Lý do</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>' +
+      '<tbody>' +
+      rows +
+      '</tbody></table></div>' +
+      '<div class="mobile-cards-list">' +
+      cards +
+      '</div>'
+    );
+  }
+
+  function handleLeaveDecision(leaveId, decision) {
+    const lv = db.leaves.find(function (x) { return x.id === leaveId; });
+    if (!lv) return;
+    if (!canManageDept(ui.currentUser, lv.deptId)) {
+      showToast('Chỉ Trưởng phòng / Phó Trưởng phòng được ủy quyền mới được duyệt phép.', 'error');
+      return;
+    }
+    lv.status = decision;
+    lv.approvedBy = 'Đ/c ' + ui.currentUser.fullName;
+    saveAndRender();
+    showToast(
+      (decision === 'Đã duyệt' ? 'Đã phê duyệt ' : 'Đã từ chối ') +
+        'đơn nghỉ phép' +
+        (decision === 'Đã duyệt' && lv.leaveType === 'annual' ? ' (Đã tự động trừ quỹ phép năm)' : '')
+    );
+  }
+
+  function openNewLeaveModal() {
+    const targetDeptId = ui.currentUser.role === 'admin'
+      ? (ui.scopeDeptId === 'ALL' ? 'NV.IV' : ui.scopeDeptId)
+      : ui.currentUser.deptId;
+
+    const canPickOther = canManageDept(ui.currentUser, targetDeptId);
+    const deptStaff = db.users.filter(function (u) {
+      return u.deptId === targetDeptId && u.active !== false;
+    });
+
+    const userFieldHtml = canPickOther
+      ? '<select id="lvUserId" class="form-control">' +
+        deptStaff
+          .map(function (u) {
+            return (
+              '<option value="' +
+              esc(u.id) +
+              '"' +
+              (u.id === ui.currentUser.id ? ' selected' : '') +
+              '>Đ/c ' +
+              esc(u.fullName) +
+              ' – ' +
+              esc(u.title) +
+              ' (Còn ' +
+              calcRemainingAnnualLeave(u) +
+              ' ngày phép)</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      : '<input type="text" class="form-control" disabled value="Đ/c ' +
+        esc(ui.currentUser.fullName) +
+        ' (Còn ' +
+        calcRemainingAnnualLeave(ui.currentUser) +
+        ' ngày phép năm)">' +
+        '<input type="hidden" id="lvUserId" value="' +
+        esc(ui.currentUser.id) +
+        '">';
+
+    const today = getTodayISO();
+    const bodyHtml =
+      '<div class="form-group">' +
+      '<label class="form-label">Cán bộ đăng ký</label>' +
+      userFieldHtml +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Loại nghỉ phép / công tác *</label>' +
+      '<select id="lvType" class="form-control">' +
+      SEED.LOAI_NGHI_PHEP.map(function (t) {
+        return (
+          '<option value="' +
+          t.code +
+          '">' +
+          esc(t.label) +
+          (t.deductQuota ? ' (Trừ quỹ phép năm)' : ' (Không trừ phép năm)') +
+          '</option>'
+        );
+      }).join('') +
+      '</select>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Từ ngày *</label>' +
+      '<input type="date" id="lvStart" class="form-control" value="' +
+      today +
+      '">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Đến ngày *</label>' +
+      '<input type="date" id="lvEnd" class="form-control" value="' +
+      today +
+      '">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Số ngày nghỉ (hỗ trợ 0.5 ngày)</label>' +
+      '<input type="number" id="lvDays" class="form-control" min="0.5" step="0.5" value="1">' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0">' +
+      '<label class="form-label">Lý do & Bàn giao công việc trong thời gian vắng mặt *</label>' +
+      '<textarea id="lvReason" class="form-control" rows="3" placeholder="Nêu rõ lý do xin nghỉ và người nhận bàn giao theo dõi văn bản đang xử lý..."></textarea>' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="lvCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="lvSubmit">Gửi đơn đăng ký</button>';
+
+    openModal('Đăng ký nghỉ phép / Đi công tác', bodyHtml, footerHtml);
+
+    const startEl = document.getElementById('lvStart');
+    const endEl = document.getElementById('lvEnd');
+    const daysEl = document.getElementById('lvDays');
+
+    function autoCalcWorkingDays() {
+      if (!startEl.value || !endEl.value) return;
+      const s = new Date(startEl.value);
+      const e = new Date(endEl.value);
+      if (e < s) {
+        endEl.value = startEl.value;
+        daysEl.value = 1;
+        return;
+      }
+      let count = 0;
+      const cur = new Date(s);
+      while (cur <= e) {
+        const dow = cur.getDay();
+        if (dow !== 0 && dow !== 6) count++;
+        cur.setDate(cur.getDate() + 1);
+      }
+      daysEl.value = Math.max(0.5, count || 1);
+    }
+
+    startEl.addEventListener('change', autoCalcWorkingDays);
+    endEl.addEventListener('change', autoCalcWorkingDays);
+
+    document.getElementById('lvCancel').addEventListener('click', closeModal);
+    document.getElementById('lvSubmit').addEventListener('click', function () {
+      const reason = document.getElementById('lvReason').value.trim();
+      if (!reason) {
+        showToast('Vui lòng nhập lý do đăng ký nghỉ phép.', 'error');
+        return;
+      }
+      const uid = document.getElementById('lvUserId').value;
+      const chosenU = db.users.find(function (x) { return x.id === uid; });
+
+      const newLeave = {
+        id: 'lv_' + Date.now(),
+        deptId: chosenU && chosenU.deptId !== 'ALL' ? chosenU.deptId : targetDeptId,
+        userId: uid,
+        leaveType: document.getElementById('lvType').value,
+        startDate: startEl.value,
+        endDate: endEl.value,
+        days: parseFloat(daysEl.value) || 1,
+        reason: reason,
+        status: 'Chờ duyệt',
+        approvedBy: '',
+        createdAt: nowDateTimeVN()
+      };
+
+      // Chuyển lịch sang đúng tháng của đơn vừa tạo để thấy ngay trên Timeline
+      const parts = newLeave.startDate.split('-');
+      if (parts.length === 3) {
+        ui.leaveYear = parseInt(parts[0], 10);
+        ui.leaveMonth = parseInt(parts[1], 10);
+      }
+
+      db.leaves.unshift(newLeave);
+      closeModal();
+      saveAndRender();
+      showToast('Đã gửi đơn đăng ký nghỉ phép chờ Trưởng phòng phê duyệt!');
+    });
+  }
+
+  /* ========================================================================
+     5. KÊNH CHAT NỘI BỘ KHÉP KÍN THEO TỪNG PHÒNG (KÈM GẮN THẺ VĂN BẢN)
+     ======================================================================== */
+
+  function renderChatView(container) {
+    // Khép kín: Cán bộ / Trưởng phòng chỉ vào được phòng của mình; Admin có thể chọn phòng để trao đổi
+    const activeRoom = isAdmin(ui.currentUser)
+      ? (ui.scopeDeptId !== 'ALL' ? ui.scopeDeptId : ui.chatRoomDeptId)
+      : ui.currentUser.deptId;
+    ui.chatRoomDeptId = activeRoom;
+    markChatRoomAsRead(activeRoom);
+
+    const roomMembers = db.users.filter(function (u) {
+      return u.deptId === activeRoom && u.active !== false;
+    });
+
+    const roomMessages = db.messages
+      .filter(function (m) {
+        if (m.deptId !== activeRoom) return false;
+        if (ui.chatSearch.trim()) {
+          const q = ui.chatSearch.trim().toLowerCase();
+          const hay = (
+            (m.text || '') +
+            ' ' +
+            (m.senderName || '') +
+            ' ' +
+            (m.docRef ? m.docRef.symbol + ' ' + m.docRef.summary : '')
+          ).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      })
+      .sort(function (a, b) {
+        return (a.ts || 0) - (b.ts || 0);
+      });
+
+    let roomSelectorHtml = '';
+    if (isAdmin(ui.currentUser)) {
+      roomSelectorHtml =
+        '<select id="chatRoomAdminSelect" class="form-control filter-select">' +
+        db.departments
+          .map(function (d) {
+            return (
+              '<option value="' +
+              esc(d.id) +
+              '"' +
+              (d.id === activeRoom ? ' selected' : '') +
+              '>Phòng chat: ' +
+              esc(d.name) +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>';
+    }
+
+    let msgsHtml = '';
+    if (roomMessages.length === 0) {
+      msgsHtml =
+        '<div style="margin:auto;text-align:center;color:var(--text-muted);padding:30px">' +
+        'Chưa có tin nhắn trao đổi nào trong kênh khép kín của <strong>' +
+        esc(getDeptName(activeRoom)) +
+        '</strong>.' +
+        '</div>';
+    } else {
+      roomMessages.forEach(function (m) {
+        const isMine = m.senderId === ui.currentUser.id;
+        let docCardHtml = '';
+        if (m.docRef) {
+          // Lấy trạng thái mới nhất của văn bản nếu còn trong sổ
+          const liveDoc = db.documents.find(function (d) { return d.id === m.docRef.id; });
+          const curStatus = liveDoc ? liveDoc.status : m.docRef.status;
+          docCardHtml =
+            '<div class="chat-doc-quote" data-open-doc="' +
+            esc(m.docRef.id) +
+            '" title="Bấm để mở văn bản này">' +
+            '<div class="chat-doc-quote-top">' +
+            '<span class="chat-doc-quote-sym">📄 ' +
+            esc(m.docRef.symbol) +
+            ' (' +
+            esc(m.docRef.docType || 'Công văn') +
+            ')</span>' +
+            '<span class="badge-status ' +
+            (curStatus === 'Đã xử lý' ? 'badge-done' : curStatus === 'Đang xử lý' ? 'badge-doing' : 'badge-todo') +
+            '">' +
+            esc(curStatus) +
+            '</span>' +
+            '</div>' +
+            '<div class="chat-doc-quote-sum">' +
+            esc(m.docRef.summary) +
+            '</div>' +
+            '</div>';
+        }
+
+        msgsHtml +=
+          '<div class="chat-msg-row' +
+          (isMine ? ' mine' : '') +
+          '">' +
+          '<div class="chat-avatar">' +
+          esc(getInitials(m.senderName)) +
+          '</div>' +
+          '<div class="chat-bubble">' +
+          '<div class="chat-sender-header">' +
+          '<span class="chat-sender-name">' +
+          esc(m.senderName) +
+          '</span>' +
+          '<span class="chat-sender-title">' +
+          esc(m.senderTitle) +
+          '</span>' +
+          '<span class="chat-time">' +
+          esc(m.createdAt) +
+          '</span>' +
+          '</div>' +
+          docCardHtml +
+          '<div class="chat-text">' +
+          esc(m.text) +
+          '</div>' +
+          '</div>' +
+          '</div>';
+      });
+    }
+
+    let attachedBannerHtml = '';
+    if (ui.chatAttachedDoc) {
+      attachedBannerHtml =
+        '<div class="chat-attached-preview">' +
+        '<div><strong>📎 Đang đính kèm văn bản:</strong> <code>' +
+        esc(ui.chatAttachedDoc.symbol) +
+        '</code> — ' +
+        esc(ui.chatAttachedDoc.summary.slice(0, 95)) +
+        (ui.chatAttachedDoc.summary.length > 95 ? '...' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-sm btn-secondary" id="btnRemoveChatDoc">Bỏ gắn</button>' +
+        '</div>';
+    }
+
+    const html =
+      '<div class="chat-layout">' +
+      '<div class="chat-topbar">' +
+      '<div>' +
+      '<div class="chat-room-title">🔒 Kênh trao đổi nội bộ: ' +
+      esc(getDeptName(activeRoom)) +
+      '</div>' +
+      '<div style="font-size:11.5px;color:var(--text-muted)">Phòng chat khép kín (' +
+      roomMembers.length +
+      ' cán bộ trong phòng + Lãnh đạo Thanh tra tỉnh)</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+      roomSelectorHtml +
+      '<input type="text" id="chatSearchInput" class="form-control" style="width:185px;padding:6px 10px;font-size:12.5px" placeholder="Tìm tin nhắn / số VB..." value="' +
+      esc(ui.chatSearch) +
+      '">' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="btnPickDocForChat">+ Gắn thẻ văn bản</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="chat-messages" id="chatMessagesScroll">' +
+      msgsHtml +
+      '</div>' +
+      '<div class="chat-composer-wrap">' +
+      attachedBannerHtml +
+      '<div class="chat-input-row">' +
+      '<textarea id="chatMessageInput" placeholder="Nhập nội dung trao đổi, đôn đốc tiến độ (Enter để gửi, Shift+Enter xuống dòng)..."></textarea>' +
+      '<button type="button" class="btn btn-primary" id="btnSendChatMsg" style="height:42px;padding:0 18px">Gửi tin</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+
+    container.innerHTML = html;
+
+    // Cuộn xuống tin nhắn mới nhất
+    const msgBox = document.getElementById('chatMessagesScroll');
+    if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+
+    const adminRoomSel = document.getElementById('chatRoomAdminSelect');
+    if (adminRoomSel) {
+      adminRoomSel.addEventListener('change', function (e) {
+        ui.chatRoomDeptId = e.target.value;
+        if (ui.scopeDeptId !== 'ALL') ui.scopeDeptId = e.target.value;
+        renderAppChrome();
+        renderChatView(container);
+      });
+    }
+
+    document.getElementById('chatSearchInput').addEventListener('input', function (e) {
+      ui.chatSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderChatView(container);
+      const el = document.getElementById('chatSearchInput');
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(pos, pos); } catch (_) {}
+      }
+    });
+
+    const removeBtn = document.getElementById('btnRemoveChatDoc');
+    if (removeBtn) {
+      removeBtn.addEventListener('click', function () {
+        ui.chatAttachedDoc = null;
+        renderChatView(container);
+      });
+    }
+
+    document.getElementById('btnPickDocForChat').addEventListener('click', function () {
+      openPickDocForChatModal(activeRoom);
+    });
+
+    // Bấm vào thẻ trích dẫn văn bản trong tin nhắn -> mở chi tiết/sửa văn bản
+    container.querySelectorAll('[data-open-doc]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        const docId = card.getAttribute('data-open-doc');
+        const doc = db.documents.find(function (d) { return d.id === docId; });
+        if (doc) {
+          openDocModal(doc);
+        } else {
+          showToast('Văn bản này đã bị xóa khỏi sổ.', 'warn');
+        }
+      });
+    });
+
+    function sendCurrentMessage() {
+      const input = document.getElementById('chatMessageInput');
+      const text = input.value.trim();
+      if (!text && !ui.chatAttachedDoc) return;
+
+      const msg = {
+        id: 'msg_' + Date.now(),
+        deptId: activeRoom,
+        senderId: ui.currentUser.id,
+        senderName: 'Đ/c ' + ui.currentUser.fullName,
+        senderTitle: ui.currentUser.title,
+        text: text || 'Đề nghị phối hợp rà soát tiến độ văn bản đính kèm.',
+        docRef: ui.chatAttachedDoc ? Object.assign({}, ui.chatAttachedDoc) : null,
+        createdAt: nowDateTimeVN(),
+        ts: Date.now() + 100000000000 // đảm bảo xếp sau các tin mẫu năm 2026 nếu đồng hồ máy khác
+      };
+
+      // Đảm bảo thứ tự thời gian luôn tăng dần
+      const maxTs = db.messages.reduce(function (mx, m) { return Math.max(mx, m.ts || 0); }, 0);
+      msg.ts = Math.max(Date.now(), maxTs + 1000);
+
+      db.messages.push(msg);
+      ui.chatAttachedDoc = null;
+      markChatRoomAsRead(activeRoom);
+      saveAndRender();
+    }
+
+    document.getElementById('btnSendChatMsg').addEventListener('click', sendCurrentMessage);
+    document.getElementById('chatMessageInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendCurrentMessage();
+      }
+    });
+  }
+
+  function openPickDocForChatModal(roomDeptId) {
+    const roomDocs = db.documents.filter(function (d) { return d.deptId === roomDeptId; });
+    const bodyHtml =
+      '<div class="form-group">' +
+      '<label class="form-label">Chọn văn bản của ' +
+      esc(getDeptName(roomDeptId)) +
+      ' để gắn thẻ trích dẫn vào khung Chat</label>' +
+      '<select id="pickChatDocSelect" class="form-control">' +
+      roomDocs
+        .map(function (d) {
+          return (
+            '<option value="' +
+            esc(d.id) +
+            '">[' +
+            esc(d.symbol) +
+            ' - ' +
+            esc(d.status) +
+            '] ' +
+            esc(d.summary.slice(0, 75)) +
+            '</option>'
+          );
+        })
+        .join('') +
+      '</select>' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="pickDocCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="pickDocConfirm">Đính kèm vào Chat</button>';
+
+    openModal('Đính kèm thẻ văn bản vào phòng Chat', bodyHtml, footerHtml);
+    document.getElementById('pickDocCancel').addEventListener('click', closeModal);
+    document.getElementById('pickDocConfirm').addEventListener('click', function () {
+      const selEl = document.getElementById('pickChatDocSelect');
+      const doc = db.documents.find(function (d) { return d.id === selEl.value; });
+      if (doc) {
+        ui.chatAttachedDoc = {
+          id: doc.id,
+          symbol: doc.symbol,
+          docType: doc.docType || SEED.classifyDocBySymbol(doc.symbol),
+          summary: doc.summary,
+          status: doc.status
+        };
+      }
+      closeModal();
+      renderActiveView();
+    });
+  }
+
+  /* ========================================================================
+     6. QUẢN LÝ NHÂN SỰ, LIÊN KẾT TÊN NGẮN & QUẢN LÝ PHÒNG BAN (ADMIN / TRƯỞNG PHÒNG)
+     ======================================================================== */
+
+  function renderStaffAndDeptsView(container) {
+    const canEditStaff = canManageDept(
+      ui.currentUser,
+      ui.scopeDeptId === 'ALL' ? null : ui.scopeDeptId
+    );
+    const staffList = getScopedUsers();
+
+    // Thống kê các "Tên ngắn" đang xuất hiện trong dữ liệu văn bản
+    const unlinkedNames = [];
+    getScopedDocs().forEach(function (d) {
+      const res = resolveOfficer(d.drafterRaw, d.deptId);
+      if (!res.matched && d.drafterRaw && unlinkedNames.indexOf(d.drafterRaw) === -1) {
+        unlinkedNames.push(d.drafterRaw);
+      }
+    });
+
+    let html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Quản lý Nhân sự, Tài khoản & Phòng ban</h2>' +
+      '<p class="page-subtitle">Gán 5 mức chức danh chuẩn và liên kết "Tên ngắn" trong sổ văn bản cũ với tài khoản cán bộ</p>' +
+      '</div>' +
+      '<div class="page-actions">' +
+      (isAdmin(ui.currentUser)
+        ? '<button type="button" class="btn btn-gold" id="btnAddDept">+ Thêm Phòng/Ban</button>'
+        : '') +
+      (canEditStaff
+        ? '<button type="button" class="btn btn-primary" id="btnAddStaff">+ Cấp tài khoản cán bộ</button>'
+        : '') +
+      '</div>' +
+      '</div>';
+
+    if (unlinkedNames.length > 0) {
+      html +=
+        '<div class="alert-box alert-warning">' +
+        '<div>Phát hiện tên ngắn chưa liên kết tài khoản trong sổ văn bản: <strong>' +
+        esc(unlinkedNames.join(', ')) +
+        '</strong>. Bấm "Sửa" vào cán bộ tương ứng để gắn tên ngắn tự động đồng bộ!</div>' +
+        '</div>';
+    } else {
+      html +=
+        '<div class="alert-box alert-success">' +
+        '<div>✓ 100% tên ngắn cán bộ trong dữ liệu văn bản (<em>Tuấn Anh, Hùng, Lượng, Thủy, Hiếu, My, Duy, Hường...</em>) đã được liên kết chuẩn hóa sang định dạng <strong>Đ/c Họ tên – Chức danh</strong>.</div>' +
+        '</div>';
+    }
+
+    // Khu vực Quản lý danh sách Phòng/Ban (chỉ hiển thị cho Admin)
+    if (isAdmin(ui.currentUser)) {
+      html +=
+        '<div class="panel">' +
+        '<div class="panel-header">' +
+        '<h3 class="panel-title">Danh sách các Phòng / Ban trực thuộc Thanh tra tỉnh Cao Bằng (' +
+        db.departments.length +
+        ')</h3>' +
+        '</div>' +
+        '<div class="table-responsive">' +
+        '<table class="data-table">' +
+        '<thead><tr><th>Mã đơn vị</th><th>Tên Phòng / Ban</th><th>Trưởng phòng đương nhiệm</th><th>Quân số</th><th>Văn bản 2026</th><th>Thao tác</th></tr></thead>' +
+        '<tbody>' +
+        db.departments
+          .map(function (dept) {
+            const head = db.users.find(function (u) {
+              return u.deptId === dept.id && (u.role === 'dept_head' || u.title === 'Trưởng phòng');
+            });
+            const countStaff = db.users.filter(function (u) { return u.deptId === dept.id; }).length;
+            const countDocs = db.documents.filter(function (d) { return d.deptId === dept.id; }).length;
+            return (
+              '<tr>' +
+              '<td><span class="doc-symbol">' +
+              esc(dept.code) +
+              '</span></td>' +
+              '<td><strong>' +
+              esc(dept.name) +
+              '</strong><div style="font-size:11.5px;color:var(--text-muted)">' +
+              esc(dept.description || '') +
+              '</div></td>' +
+              '<td>' +
+              (head ? '<strong>Đ/c ' + esc(head.fullName) + '</strong> (<code>' + esc(head.username) + '</code>)' : '<span style="color:#b45309">Chưa bổ nhiệm</span>') +
+              '</td>' +
+              '<td>' +
+              countStaff +
+              ' cán bộ</td>' +
+              '<td>' +
+              countDocs +
+              ' văn bản</td>' +
+              '<td><div class="row-actions">' +
+              '<button type="button" class="btn btn-sm btn-secondary" data-view-dept="' +
+              esc(dept.id) +
+              '">Giám sát</button>' +
+              '<button type="button" class="btn btn-sm btn-secondary" data-edit-dept="' +
+              esc(dept.id) +
+              '">Sửa</button>' +
+              '<button type="button" class="btn btn-sm btn-primary" data-assign-head="' +
+              esc(dept.id) +
+              '">Cấp TK Trưởng phòng</button>' +
+              '</div></td>' +
+              '</tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table></div></div>';
+    }
+
+    // Bảng danh sách cán bộ & liên kết tên ngắn
+    html +=
+      '<div class="panel">' +
+      '<div class="panel-header">' +
+      '<h3 class="panel-title">Danh sách Cán bộ & Liên kết Tên ngắn (' +
+      staffList.length +
+      ' nhân sự)</h3>' +
+      '</div>' +
+      '<div class="table-responsive">' +
+      '<table class="data-table">' +
+      '<thead><tr><th>Hiển thị chuẩn hóa</th><th>Tài khoản</th><th>Phòng</th><th>Tên ngắn liên kết VB cũ</th><th>Quỹ phép năm</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>' +
+      '<tbody>' +
+      staffList
+        .map(function (u) {
+          const shorts = (u.shortNames || []).join(', ');
+          const rem = calcRemainingAnnualLeave(u);
+          const canManageThisUser = canManageDept(ui.currentUser, u.deptId);
+          return (
+            '<tr>' +
+            '<td>' +
+            '<div class="officer-display">Đ/c ' +
+            esc(u.fullName) +
+            ' – ' +
+            esc(u.title) +
+            '</div>' +
+            (u.title === 'Phó trưởng phòng' && u.isAuthorizedDeputy
+              ? '<span class="badge-status badge-done" style="margin-top:3px">Được ủy quyền điều hành & duyệt phép</span>'
+              : '') +
+            '</td>' +
+            '<td><code>' +
+            esc(u.username) +
+            '</code></td>' +
+            '<td>' +
+            esc(u.deptId) +
+            '</td>' +
+            '<td>' +
+            (shorts
+              ? '<span class="doc-type-tag cong-van">' + esc(shorts) + '</span>'
+              : '<span style="color:var(--text-muted)">—</span>') +
+            '</td>' +
+            '<td>Còn <strong>' +
+            rem +
+            '</strong> / ' +
+            (u.annualQuota || 12) +
+            ' ngày</td>' +
+            '<td>' +
+            (u.active !== false
+              ? '<span class="badge-status badge-done">Hoạt động</span>'
+              : '<span class="badge-status badge-overdue">Đã khóa</span>') +
+            '</td>' +
+            '<td><div class="row-actions">' +
+            (canManageThisUser
+              ? '<button type="button" class="btn btn-sm btn-secondary" data-edit-user="' +
+                esc(u.id) +
+                '">Sửa / Gán tên ngắn</button>' +
+                (u.id !== ui.currentUser.id
+                  ? '<button type="button" class="btn btn-sm ' +
+                    (u.active !== false ? 'btn-danger' : 'btn-success') +
+                    '" data-toggle-user="' +
+                    esc(u.id) +
+                    '">' +
+                    (u.active !== false ? 'Khóa' : 'Mở khóa') +
+                    '</button>'
+                  : '')
+              : '<span style="font-size:12px;color:var(--text-muted)">Chỉ xem</span>') +
+            '</div></td>' +
+            '</tr>'
+          );
+        })
+        .join('') +
+      '</tbody></table></div></div>';
+
+    container.innerHTML = html;
+
+    const addStaffBtn = document.getElementById('btnAddStaff');
+    if (addStaffBtn) {
+      addStaffBtn.addEventListener('click', function () {
+        openUserModal(null, null);
+      });
+    }
+
+    const addDeptBtn = document.getElementById('btnAddDept');
+    if (addDeptBtn) {
+      addDeptBtn.addEventListener('click', function () {
+        openDeptModal(null);
+      });
+    }
+
+    container.querySelectorAll('[data-view-dept]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        ui.scopeDeptId = btn.getAttribute('data-view-dept');
+        ui.chatRoomDeptId = ui.scopeDeptId;
+        switchTab('dashboard');
+      });
+    });
+
+    container.querySelectorAll('[data-edit-dept]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const d = db.departments.find(function (x) { return x.id === btn.getAttribute('data-edit-dept'); });
+        if (d) openDeptModal(d);
+      });
+    });
+
+    container.querySelectorAll('[data-assign-head]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openUserModal(null, { presetDeptId: btn.getAttribute('data-assign-head'), presetHead: true });
+      });
+    });
+
+    container.querySelectorAll('[data-edit-user]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const u = db.users.find(function (x) { return x.id === btn.getAttribute('data-edit-user'); });
+        if (u) openUserModal(u, null);
+      });
+    });
+
+    container.querySelectorAll('[data-toggle-user]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const u = db.users.find(function (x) { return x.id === btn.getAttribute('data-toggle-user'); });
+        if (!u) return;
+        u.active = u.active === false ? true : false;
+        saveAndRender();
+        showToast((u.active ? 'Đã mở khóa ' : 'Đã khóa ') + 'tài khoản Đ/c ' + u.fullName);
+      });
+    });
+  }
+
+  function openDeptModal(existingDept) {
+    if (!isAdmin(ui.currentUser)) return;
+    const isEdit = !!existingDept;
+
+    const bodyHtml =
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Mã ký hiệu đơn vị (theo NĐ 30) *</label>' +
+      '<input type="text" id="deptCodeInput" class="form-control" ' +
+      (isEdit ? 'disabled ' : '') +
+      'value="' +
+      esc(existingDept ? existingDept.code : '') +
+      '" placeholder="VD: NV.V hoặc PGS">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Tên Phòng / Ban *</label>' +
+      '<input type="text" id="deptNameInput" class="form-control" value="' +
+      esc(existingDept ? existingDept.name : '') +
+      '" placeholder="VD: Phòng Nghiệp vụ V">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0">' +
+      '<label class="form-label">Chức năng, địa bàn phụ trách</label>' +
+      '<textarea id="deptDescInput" class="form-control" rows="2">' +
+      esc(existingDept ? existingDept.description || '' : '') +
+      '</textarea>' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="deptCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="deptSave">Lưu đơn vị</button>';
+
+    openModal(isEdit ? 'Cập nhật thông tin Phòng / Ban' : 'Thêm Phòng / Ban trực thuộc mới', bodyHtml, footerHtml);
+
+    document.getElementById('deptCancel').addEventListener('click', closeModal);
+    document.getElementById('deptSave').addEventListener('click', function () {
+      const code = document.getElementById('deptCodeInput').value.trim().toUpperCase();
+      const name = document.getElementById('deptNameInput').value.trim();
+      const desc = document.getElementById('deptDescInput').value.trim();
+      if (!code || !name) {
+        showToast('Vui lòng nhập Mã ký hiệu và Tên phòng/ban.', 'error');
+        return;
+      }
+      if (isEdit) {
+        existingDept.name = name;
+        existingDept.description = desc;
+      } else {
+        if (db.departments.some(function (d) { return d.id.toUpperCase() === code; })) {
+          showToast('Mã đơn vị này đã tồn tại.', 'error');
+          return;
+        }
+        db.departments.push({ id: code, code: code, name: name, description: desc });
+      }
+      closeModal();
+      saveAndRender();
+      showToast('Đã lưu thông tin ' + name);
+    });
+  }
+
+  function openUserModal(existingUser, options) {
+    const isEdit = !!existingUser;
+    const opts = options || {};
+    const defaultDept = existingUser
+      ? existingUser.deptId
+      : opts.presetDeptId || (ui.scopeDeptId === 'ALL' ? 'NV.IV' : ui.scopeDeptId);
+
+    const defaultTitle = existingUser
+      ? existingUser.title
+      : opts.presetHead
+      ? 'Trưởng phòng'
+      : 'Thanh tra viên';
+
+    const canChangeDept = isAdmin(ui.currentUser);
+    const canAuthorizeDeputy = isStrictDeptHeadOrAdmin(ui.currentUser, defaultDept);
+
+    const bodyHtml =
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Họ và tên cán bộ *</label>' +
+      '<input type="text" id="uFullName" class="form-control" value="' +
+      esc(existingUser ? existingUser.fullName : '') +
+      '" placeholder="VD: Nguyễn Văn A">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Chức danh (5 mức chuẩn) *</label>' +
+      '<select id="uTitle" class="form-control">' +
+      SEED.CHUC_DANH_PHONG.map(function (cd) {
+        // Chỉ Admin hoặc chính Trưởng phòng mới gán mức Trưởng phòng
+        if (cd === 'Trưởng phòng' && !isAdmin(ui.currentUser) && (!existingUser || existingUser.title !== 'Trưởng phòng')) {
+          return '';
+        }
+        return (
+          '<option value="' +
+          esc(cd) +
+          '"' +
+          (defaultTitle === cd ? ' selected' : '') +
+          '>' +
+          esc(cd) +
+          '</option>'
+        );
+      }).join('') +
+      '</select>' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Tên đăng nhập *</label>' +
+      '<input type="text" id="uUsername" class="form-control" value="' +
+      esc(existingUser ? existingUser.username : '') +
+      '" placeholder="VD: anhnv">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Mật khẩu *</label>' +
+      '<input type="password" id="uPassword" class="form-control" value="' +
+      esc(existingUser ? existingUser.password : '') +
+      '" placeholder="Nhập mật khẩu tài khoản">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Đơn vị công tác</label>' +
+      (canChangeDept
+        ? '<select id="uDept" class="form-control">' +
+          db.departments
+            .map(function (d) {
+              return (
+                '<option value="' +
+                esc(d.id) +
+                '"' +
+                (defaultDept === d.id ? ' selected' : '') +
+                '>' +
+                esc(d.name) +
+                '</option>'
+              );
+            })
+            .join('') +
+          '</select>'
+        : '<input type="text" class="form-control" disabled value="' +
+          esc(getDeptName(defaultDept)) +
+          '"><input type="hidden" id="uDept" value="' +
+          esc(defaultDept) +
+          '">') +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Tổng quỹ phép năm (ngày)</label>' +
+      '<input type="number" id="uQuota" class="form-control" min="0" max="30" value="' +
+      (existingUser ? existingUser.annualQuota || 12 : 12) +
+      '">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Liên kết "Tên ngắn" trong sổ văn bản cũ (phân cách bằng dấu phẩy)</label>' +
+      '<input type="text" id="uShortNames" class="form-control" value="' +
+      esc(existingUser && existingUser.shortNames ? existingUser.shortNames.join(', ') : '') +
+      '" placeholder="VD: Tuấn Anh, T.Anh">' +
+      '<div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">Hệ thống tự động đối chiếu các tên ngắn này để hiển thị chuẩn: <strong>Đ/c Họ tên – Chức danh</strong> trên toàn bộ Sổ văn bản & Biểu đồ.</div>' +
+      '</div>' +
+      (canAuthorizeDeputy
+        ? '<div class="form-group" style="margin-bottom:0">' +
+          '<label class="checkbox-label">' +
+          '<input type="checkbox" id="uDeputyAuth"' +
+          (existingUser && existingUser.isAuthorizedDeputy ? ' checked' : '') +
+          '>' +
+          '<span>Ủy quyền quản lý phòng & phê duyệt đơn nghỉ phép (áp dụng cho Phó trưởng phòng)</span>' +
+          '</label>' +
+          '</div>'
+        : '');
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="uCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="uSave">Lưu tài khoản</button>';
+
+    openModal(
+      isEdit ? 'Cập nhật cán bộ & Liên kết tên ngắn' : opts.presetHead ? 'Cấp tài khoản Trưởng phòng' : 'Cấp tài khoản cán bộ mới',
+      bodyHtml,
+      footerHtml
+    );
+
+    document.getElementById('uCancel').addEventListener('click', closeModal);
+    document.getElementById('uSave').addEventListener('click', function () {
+      const fullName = document.getElementById('uFullName').value.trim();
+      const title = document.getElementById('uTitle').value;
+      const username = document.getElementById('uUsername').value.trim();
+      const password = document.getElementById('uPassword').value.trim();
+      const deptId = document.getElementById('uDept').value;
+      const quota = parseInt(document.getElementById('uQuota').value, 10) || 12;
+      const shortsRaw = document.getElementById('uShortNames').value;
+      const shortNames = shortsRaw
+        .split(',')
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+
+      if (!fullName || !username || !password) {
+        showToast('Vui lòng nhập đầy đủ Họ tên, Tên đăng nhập và Mật khẩu.', 'error');
+        return;
+      }
+
+      const duplicate = db.users.find(function (u) {
+        return u.username.toLowerCase() === username.toLowerCase() && (!existingUser || u.id !== existingUser.id);
+      });
+      if (duplicate) {
+        showToast('Tên đăng nhập "' + username + '" đã tồn tại.', 'error');
+        return;
+      }
+
+      const deputyEl = document.getElementById('uDeputyAuth');
+      const isAuthorizedDeputy =
+        title === 'Trưởng phòng'
+          ? true
+          : deputyEl
+          ? deputyEl.checked
+          : existingUser
+          ? !!existingUser.isAuthorizedDeputy
+          : false;
+
+      const role = title === 'Trưởng phòng' ? 'dept_head' : 'staff';
+
+      if (isEdit) {
+        existingUser.fullName = fullName;
+        existingUser.title = title;
+        existingUser.role = existingUser.role === 'admin' ? 'admin' : role;
+        existingUser.username = username;
+        existingUser.password = password;
+        existingUser.deptId = deptId;
+        existingUser.annualQuota = quota;
+        existingUser.shortNames = shortNames;
+        existingUser.isAuthorizedDeputy = isAuthorizedDeputy;
+      } else {
+        db.users.push({
+          id: 'u_' + Date.now(),
+          username: username,
+          password: password,
+          fullName: fullName,
+          title: title,
+          role: role,
+          deptId: deptId,
+          shortNames: shortNames.length ? shortNames : [fullName.split(/\s+/).pop()],
+          annualQuota: quota,
+          usedLeaveBase: 0,
+          active: true,
+          isAuthorizedDeputy: isAuthorizedDeputy
+        });
+      }
+
+      closeModal();
+      saveAndRender();
+      showToast('Đã lưu thông tin Đ/c ' + fullName + ' – ' + title);
+    });
+  }
+
+  /* ========================================================================
+     7. CẤU HÌNH CLOUD (FIREBASE) & HƯỚNG DẪN GITHUB PAGES
+     ======================================================================== */
+
+  function renderCloudConfigView(container) {
+    const savedMeta = SYNC.getSavedFirebaseMeta();
+    const isOnline = ui.syncInfo.status === 'online';
+    const canConfig = isAdmin(ui.currentUser) || canManageDept(ui.currentUser, ui.currentUser.deptId);
+
+    const prettySaved = savedMeta && savedMeta.config
+      ? JSON.stringify(savedMeta.config, null, 2)
+      : '';
+
+    const html =
+      '<div class="page-header">' +
+      '<div>' +
+      '<h2 class="page-title">Cấu hình Cloud (Firebase) & Triển khai GitHub Pages</h2>' +
+      '<p class="page-subtitle">Đồng bộ dữ liệu thời gian thực trên mọi điện thoại và máy tính khi triển khai lên GitHub Pages</p>' +
+      '</div>' +
+      '</div>' +
+      '<div class="alert-box ' +
+      (isOnline ? 'alert-success' : 'alert-info') +
+      '">' +
+      '<div><strong>Trạng thái kết nối hiện tại:</strong> ' +
+      esc(ui.syncInfo.detail || 'Offline (LocalStorage)') +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">1. Kết nối Firebase Realtime Database / Firestore</h3></div>' +
+      '<div class="panel-body">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Chế độ cơ sở dữ liệu Firebase</label>' +
+      '<select id="fbModeSelect" class="form-control"' +
+      (!canConfig ? ' disabled' : '') +
+      '>' +
+      '<option value="auto"' +
+      (!savedMeta || savedMeta.mode === 'auto' ? ' selected' : '') +
+      '>Tự động nhận diện (Ưu tiên Realtime DB nếu có databaseURL)</option>' +
+      '<option value="rtdb"' +
+      (savedMeta && savedMeta.mode === 'rtdb' ? ' selected' : '') +
+      '>Firebase Realtime Database</option>' +
+      '<option value="firestore"' +
+      (savedMeta && savedMeta.mode === 'firestore' ? ' selected' : '') +
+      '>Firebase Cloud Firestore</option>' +
+      '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Dán trực tiếp <code>firebaseConfig</code> (chấp nhận cả JSON hoặc đoạn mã JS)</label>' +
+      '<textarea id="fbConfigTextarea" class="form-control" rows="8" style="font-family:monospace;font-size:12px" ' +
+      (!canConfig ? 'disabled ' : '') +
+      'placeholder=\'const firebaseConfig = {\n  apiKey: "AIzaSy...",\n  authDomain: "ttcb-nv4.firebaseapp.com",\n  databaseURL: "https://ttcb-nv4-default-rtdb.asia-southeast1.firebasedatabase.app",\n  projectId: "ttcb-nv4",\n  appId: "1:123456:web:abcdef"\n};\'>' +
+      esc(prettySaved) +
+      '</textarea>' +
+      '</div>' +
+      (canConfig
+        ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-primary" id="btnConnectFb">Lưu & Kết nối Realtime</button>' +
+          '<button type="button" class="btn btn-secondary" id="btnPushCloudNow">Đẩy dữ liệu lên Cloud</button>' +
+          (savedMeta
+            ? '<button type="button" class="btn btn-danger" id="btnDisconnectFb">Ngắt kết nối (Về Offline)</button>'
+            : '') +
+          '</div>'
+        : '<div style="font-size:12.5px;color:var(--text-muted)">Chỉ tài khoản Admin / Lãnh đạo phòng mới được phép thay đổi cấu hình Cloud.</div>') +
+      '</div>' +
+      '</div>' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">2. Sao lưu Dữ liệu & Triển khai GitHub Pages</h3></div>' +
+      '<div class="panel-body">' +
+      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Khi chưa nhập cấu hình Firebase, toàn bộ dữ liệu thực tế năm 2026 của <strong>Phòng Nghiệp vụ IV</strong> vẫn vận hành mượt mà qua <code>localStorage</code>.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">' +
+      '<button type="button" class="btn btn-secondary" id="btnBackupJson">⬇ Tải bản sao lưu (.JSON)</button>' +
+      '<label class="btn btn-secondary" style="cursor:pointer">⬆ Khôi phục từ tệp JSON<input type="file" id="inputRestoreJson" accept=".json" class="hidden"></label>' +
+      (isAdmin(ui.currentUser)
+        ? '<button type="button" class="btn btn-danger" id="btnResetFactory">Khôi phục dữ liệu mẫu 2026</button>'
+        : '') +
+      '</div>' +
+      '<div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.6">' +
+      '<strong>Hướng dẫn triển khai GitHub Pages trong 2 phút:</strong>' +
+      '<ol style="margin:6px 0 0;padding-left:18px">' +
+      '<li>Tạo Repository mới trên GitHub (VD: <code>thanhtra-caobang-nv4</code>) và tải toàn bộ thư mục này lên (có sẵn <code>index.html</code> và <code>.nojekyll</code>).</li>' +
+      '<li>Vào <strong>Settings → Pages → Source: Deploy from a branch (main / root)</strong> → Bấm Save.</li>' +
+      '<li>Mở đường dẫn <code>https://&lt;tài-khoản&gt;.github.io/thanhtra-caobang-nv4/</code> trên điện thoại hoặc máy tính, đăng nhập Admin và dán <code>firebaseConfig</code> để kích hoạt đồng bộ đa thiết bị!</li>' +
+      '</ol>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+
+    container.innerHTML = html;
+
+    const btnConnect = document.getElementById('btnConnectFb');
+    if (btnConnect) {
+      btnConnect.addEventListener('click', function () {
+        const raw = document.getElementById('fbConfigTextarea').value;
+        const mode = document.getElementById('fbModeSelect').value;
+        const parsed = SYNC.parseFirebaseConfigInput(raw);
+        if (!parsed) {
+          showToast('Không nhận diện được firebaseConfig hợp lệ. Vui lòng kiểm tra lại!', 'error');
+          return;
+        }
+        SYNC.saveFirebaseMeta({ enabled: true, mode: mode, config: parsed });
+        const res = SYNC.connectFirebase(parsed, mode, function () { return db; });
+        showToast(res.message, res.ok ? 'success' : 'error');
+        renderCloudConfigView(container);
+      });
+    }
+
+    const btnPush = document.getElementById('btnPushCloudNow');
+    if (btnPush) {
+      btnPush.addEventListener('click', function () {
+        if (SYNC.getActiveEngine() === 'offline') {
+          showToast('Hiện đang ở chế độ Offline. Hãy lưu & kết nối Firebase trước.', 'warn');
+          return;
+        }
+        SYNC.pushToCloud(db).then(function (ok) {
+          showToast(ok ? 'Đã đồng bộ toàn bộ dữ liệu hiện tại lên Firebase Cloud!' : 'Lỗi đẩy dữ liệu lên Cloud.', ok ? 'success' : 'error');
+        });
+      });
+    }
+
+    const btnDisc = document.getElementById('btnDisconnectFb');
+    if (btnDisc) {
+      btnDisc.addEventListener('click', function () {
+        SYNC.disconnectFirebase();
+        SYNC.saveFirebaseMeta(null);
+        showToast('Đã ngắt kết nối Firebase và chuyển về chế độ Offline.');
+        renderCloudConfigView(container);
+      });
+    }
+
+    document.getElementById('btnBackupJson').addEventListener('click', function () {
+      const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Backup_ThanhTraCaoBang_NV4_' + getTodayISO() + '.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Đã tải tệp sao lưu JSON thành công.');
+    });
+
+    document.getElementById('inputRestoreJson').addEventListener('change', function (e) {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function (ev) {
+        try {
+          const imported = JSON.parse(ev.target.result);
+          if (!Array.isArray(imported.documents) || !Array.isArray(imported.users)) {
+            throw new Error('Định dạng tệp không đúng chuẩn.');
+          }
+          db = imported;
+          saveAndRender();
+          showToast('Đã khôi phục dữ liệu từ bản sao lưu JSON!');
+        } catch (err) {
+          showToast('Không thể đọc tệp JSON: ' + err.message, 'error');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    const btnReset = document.getElementById('btnResetFactory');
+    if (btnReset) {
+      btnReset.addEventListener('click', function () {
+        if (window.confirm('Khôi phục lại dữ liệu mẫu năm 2026 ban đầu của Phòng Nghiệp vụ IV?')) {
+          db = {
+            departments: JSON.parse(JSON.stringify(SEED.INITIAL_DEPARTMENTS)),
+            users: JSON.parse(JSON.stringify(SEED.INITIAL_USERS)),
+            documents: JSON.parse(JSON.stringify(SEED.INITIAL_DOCUMENTS)),
+            leaves: JSON.parse(JSON.stringify(SEED.INITIAL_LEAVES)),
+            messages: JSON.parse(JSON.stringify(SEED.INITIAL_MESSAGES))
+          };
+          saveAndRender();
+          showToast('Đã khôi phục dữ liệu gốc năm 2026 thành công!');
+        }
+      });
+    }
+  }
+
+  /* ========================================================================
+     8. TAB "CÁ NHÂN" TRÊN ĐIỆN THOẠI (MOBILE HUB)
+     ======================================================================== */
+
+  function renderMobileProfileHub(container) {
+    const u = ui.currentUser;
+    const myDocs = db.documents.filter(function (d) { return isDocMine(d, u); });
+    const myActiveDocs = myDocs.filter(function (d) { return d.status !== 'Đã xử lý'; });
+    const remLeave = calcRemainingAnnualLeave(u);
+
+    const html =
+      '<div class="panel">' +
+      '<div class="panel-body" style="display:flex;align-items:center;gap:14px">' +
+      '<div class="user-avatar-sm" style="width:52px;height:52px;font-size:18px">' +
+      esc(getInitials(u.fullName)) +
+      '</div>' +
+      '<div style="flex:1">' +
+      '<div style="font-size:16px;font-weight:800;color:var(--text-main)">Đ/c ' +
+      esc(u.fullName) +
+      '</div>' +
+      '<div style="font-size:13px;font-weight:600;color:var(--brand-primary)">' +
+      esc(u.title) +
+      ' • ' +
+      esc(getDeptName(u.deptId)) +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Việc đang xử lý: <strong>' +
+      myActiveDocs.length +
+      '</strong> • Quỹ phép năm còn: <strong>' +
+      remLeave +
+      ' ngày</strong></div>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">Tiện ích & Quản trị hệ thống</h3></div>' +
+      '<div class="panel-body" style="display:flex;flex-direction:column;gap:10px">' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoMyTasks"><span>★ Việc của tôi (' +
+      myActiveDocs.length +
+      ' đang giải quyết)</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoKanban"><span>📋 Bảng Phân công công việc</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoStaff"><span>👥 Quản lý Nhân sự & Tài khoản</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoCloud"><span>☁️ Cấu hình Cloud (Firebase) & GitHub</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-danger" style="justify-content:center;padding:12px 14px;margin-top:6px" id="mobLogoutBtn">Đăng xuất khỏi hệ thống</button>' +
+      '</div>' +
+      '</div>';
+
+    container.innerHTML = html;
+
+    document.getElementById('mobGoMyTasks').addEventListener('click', function () {
+      ui.onlyMyTasks = true;
+      switchTab('documents');
+    });
+    document.getElementById('mobGoKanban').addEventListener('click', function () {
+      switchTab('tasks');
+    });
+    document.getElementById('mobGoStaff').addEventListener('click', function () {
+      switchTab('staff');
+    });
+    document.getElementById('mobGoCloud').addEventListener('click', function () {
+      switchTab('cloud');
+    });
+    document.getElementById('mobLogoutBtn').addEventListener('click', logout);
+  }
+
+  /* ========================================================================
+     KHỞI ĐỘNG HỆ THỐNG & SỰ KIỆN ĐĂNG NHẬP
+     ======================================================================== */
+
+  function bindGlobalEvents() {
+    // Form đăng nhập chuẩn
+    const loginForm = document.getElementById('loginForm');
+    loginForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      const uname = document.getElementById('loginUsername').value.trim().toLowerCase();
+      const pwd = document.getElementById('loginPassword').value;
+      const remember = document.getElementById('loginRemember').checked;
+
+      const user = db.users.find(function (u) {
+        return u.username.toLowerCase() === uname && u.password === pwd;
+      });
+
+      if (!user) {
+        showToast('Tên đăng nhập hoặc mật khẩu không chính xác!', 'error');
+        return;
+      }
+      if (user.active === false) {
+        showToast('Tài khoản này đang bị tạm khóa bởi Trưởng phòng / Admin.', 'error');
+        return;
+      }
+
+      applyLoginUser(user, remember, true);
+      ui.activeTab = 'dashboard';
+      renderShell();
+      showToast('Xin chào Đ/c ' + user.fullName + ' (' + user.title + ')');
+    });
+
+    // Menu Sidebar Desktop & Bottom Nav Mobile
+    document.querySelectorAll('[data-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        switchTab(btn.getAttribute('data-tab'));
+      });
+    });
+
+    document.getElementById('headerLogoutBtn').addEventListener('click', logout);
+    document.getElementById('headerSyncPill').addEventListener('click', function () {
+      switchTab('cloud');
+    });
+
+    // Đóng Modal
+    document.getElementById('appModalClose').addEventListener('click', closeModal);
+    document.getElementById('appModalBackdrop').addEventListener('click', function (e) {
+      if (e.target.id === 'appModalBackdrop') closeModal();
+    });
+
+    // Khởi tạo lắng nghe đồng bộ Firebase / LocalStorage đa tab
+    SYNC.initSyncListeners({
+      getCurrentState: function () {
+        return db;
+      },
+      onRemoteUpdate: function (newState) {
+        db = newState;
+        if (ui.currentUser) {
+          renderAppChrome();
+          renderActiveView();
+        }
+      },
+      onSyncStatus: function (info) {
+        ui.syncInfo = info;
+        if (ui.currentUser) {
+          renderAppChrome();
+        }
+      }
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    bindGlobalEvents();
+    restoreSession();
+    renderShell();
+  });
+})(window, document);
