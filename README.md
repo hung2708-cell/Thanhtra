@@ -1,4 +1,4 @@
-# Hệ thống quản lý văn bản, nhân sự — Thanh tra tỉnh Cao Bằng
+# Hệ thống quản lý văn bản, nội bộ — Thanh tra tỉnh Cao Bằng
 
 Ứng dụng quản lý văn bản, phân công công việc, theo dõi lịch nghỉ phép và trao đổi nội bộ theo từng Phòng/Ban thuộc **Thanh tra tỉnh Cao Bằng**.
 

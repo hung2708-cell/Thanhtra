@@ -8,8 +8,8 @@
 
   const SEED = window.TTCB_SEED;
   const SYNC = window.TTCB_SYNC;
-  const SESSION_KEY = 'ttcb_nv4_session_v1';
-  const CHAT_READ_KEY = 'ttcb_nv4_chat_read_v1';
+  const SESSION_KEY = 'ttcb_session_v3';
+  const CHAT_READ_KEY = 'ttcb_chat_read_v3';
 
   // Tham chiếu ngày hôm nay (theo đồng hồ thiết bị, fallback 2026-12-10)
   function getTodayISO() {
@@ -82,6 +82,8 @@
     taskCategoryFilter: 'all',
     taskAssigneeFilter: 'all',
     taskSearch: '',
+    staffDeptFilter: 'ALL',
+    staffSearch: '',
     onlyMyTasks: false,
     leaveYear: todayInit.getFullYear() || 2026,
     leaveMonth: (todayInit.getMonth() + 1) || 12, // 1..12
@@ -182,7 +184,7 @@
       shortLabel: drafterRaw,
       fullLabel: 'Đ/c ' + drafterRaw,
       nameWithPrefix: 'Đ/c ' + drafterRaw,
-      title: 'Chưa liên kết TK'
+      title: ''
     };
   }
 
@@ -400,27 +402,86 @@
   }
 
   /* ========================================================================
-     TOAST & MODAL TIỆN ÍCH
+     POPUP HỆ THỐNG ĐỒNG BỘ (MODAL, CONFIRM DIALOG & TOAST)
      ======================================================================== */
+
+  const MODAL_ICONS = {
+    info: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 12l2 2 4-4"/></svg>',
+    danger: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+  };
+
+  const UI_ICONS = {
+    search: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    chat: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    list: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+    kanban: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="5" height="15" rx="1"/></svg>',
+    star: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+    key: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
+    lock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+  };
 
   function showToast(msg, type) {
     const container = document.getElementById('toastContainer');
     if (!container) return;
     const item = document.createElement('div');
-    item.className = 'toast-item ' + (type || 'success');
-    item.textContent = msg;
+    const kind = type || 'success';
+    item.className = 'toast-item ' + kind;
+    const iconColor = kind === 'error' ? '#ef4444' : kind === 'warn' ? '#f59e0b' : '#3387fd';
+    const iconSvg =
+      kind === 'error'
+        ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="' + iconColor + '" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'
+        : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="' + iconColor + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.3 2.3 4.7-4.8"/></svg>';
+    item.innerHTML = '<span style="display:inline-flex;flex-shrink:0">' + iconSvg + '</span><span>' + esc(msg) + '</span>';
     container.appendChild(item);
     setTimeout(function () {
       if (item.parentNode) item.parentNode.removeChild(item);
     }, 3400);
   }
 
-  function openModal(title, bodyHtml, footerHtml) {
+  function openModal(title, bodyHtml, footerHtml, options) {
+    const opts = options || {};
     const backdrop = document.getElementById('appModalBackdrop');
+    const dialog = document.getElementById('appModalDialog');
+    const iconEl = document.getElementById('appModalIcon');
+    if (dialog) {
+      dialog.className = 'modal-dialog' + (opts.size === 'sm' ? ' modal-sm' : '');
+    }
+    if (iconEl) {
+      iconEl.className = 'modal-title-icon' + (opts.danger ? ' danger' : '');
+      iconEl.innerHTML = opts.danger ? MODAL_ICONS.danger : MODAL_ICONS.info;
+    }
     document.getElementById('appModalTitle').innerHTML = title;
     document.getElementById('appModalBody').innerHTML = bodyHtml;
     document.getElementById('appModalFooter').innerHTML = footerHtml || '';
     backdrop.classList.remove('hidden');
+  }
+
+  function openConfirmModal(cfg) {
+    const title = cfg.title || 'Xác nhận thao tác';
+    const message = cfg.message || '';
+    const confirmLabel = cfg.confirmLabel || 'Xác nhận';
+    const isDanger = cfg.danger !== false;
+
+    const bodyHtml =
+      '<div style="font-size:14px;color:var(--text-secondary);line-height:1.55">' +
+      message +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="sysConfirmCancelBtn">Hủy bỏ</button>' +
+      '<button type="button" class="btn ' +
+      (isDanger ? 'btn-danger' : 'btn-primary') +
+      '" id="sysConfirmOkBtn">' +
+      esc(confirmLabel) +
+      '</button>';
+
+    openModal(esc(title), bodyHtml, footerHtml, { size: 'sm', danger: isDanger });
+
+    document.getElementById('sysConfirmCancelBtn').addEventListener('click', closeModal);
+    document.getElementById('sysConfirmOkBtn').addEventListener('click', function () {
+      closeModal();
+      if (typeof cfg.onConfirm === 'function') cfg.onConfirm();
+    });
   }
 
   function closeModal() {
@@ -463,18 +524,23 @@
     if (!ui.currentUser) return;
 
     // 1. Hiển thị động tên Phòng đang đăng nhập ở dưới "Thanh tra tỉnh Cao Bằng" (Sidebar Footer & Header)
-    const activeDeptText = isAdmin(ui.currentUser)
-      ? (ui.scopeDeptId === 'ALL' ? 'Quản trị toàn cơ quan' : getDeptName(ui.scopeDeptId))
+    const isAllAdminView = isAdmin(ui.currentUser) && ui.scopeDeptId === 'ALL';
+    const activeDeptText = isAllAdminView
+      ? ''
+      : isAdmin(ui.currentUser)
+      ? getDeptName(ui.scopeDeptId)
       : getDeptName(ui.currentUser.deptId);
 
     const sidebarDeptEl = document.getElementById('sidebarFooterDeptName');
     if (sidebarDeptEl) {
-      sidebarDeptEl.textContent = activeDeptText;
+      sidebarDeptEl.textContent = activeDeptText || 'Hệ thống quản lý văn bản, nội bộ';
     }
 
     const headerSubEl = document.getElementById('headerSystemSubtitle');
     if (headerSubEl) {
-      headerSubEl.textContent = 'HỆ THỐNG QUẢN LÝ VĂN BẢN, NHÂN SỰ — ' + activeDeptText.toUpperCase();
+      headerSubEl.textContent =
+        'HỆ THỐNG QUẢN LÝ VĂN BẢN, NỘI BỘ' +
+        (activeDeptText ? ' — ' + activeDeptText.toUpperCase() : '');
     }
 
     // Header Department Scope Selector (cho Admin) hoặc Badge tên phòng (cho Trưởng phòng / Cán bộ)
@@ -502,23 +568,21 @@
         '<span class="dept-badge-static">' + esc(getDeptName(ui.currentUser.deptId)) + '</span>';
     }
 
-    // 2. Sync Pill
-    const syncPill = document.getElementById('headerSyncPill');
-    const isOnline = ui.syncInfo.status === 'online';
-    syncPill.className = 'sync-pill' + (isOnline ? ' online' : '');
-    syncPill.title = ui.syncInfo.detail || '';
-    syncPill.innerHTML =
-      '<span class="sync-dot"></span>' +
-      '<span class="sync-label-text">' +
-      (isOnline ? 'Firebase Online' : 'Đã lưu tự động') +
-      '</span>';
-
-    // 3. User Chip
-    document.getElementById('headerUserAvatar').textContent = getInitials(ui.currentUser.fullName);
-    document.getElementById('headerUserName').textContent = 'Đ/c ' + ui.currentUser.fullName;
-    document.getElementById('headerUserRole').textContent =
-      ui.currentUser.title +
-      (ui.currentUser.title === 'Phó trưởng phòng' && ui.currentUser.isAuthorizedDeputy ? ' (Ủy quyền)' : '');
+    // 2. User Chip (Admin không ghi tên cá nhân, chỉ hiển thị gọn "Admin")
+    document.getElementById('headerUserAvatar').textContent = isAdmin(ui.currentUser) ? 'AD' : getInitials(ui.currentUser.fullName);
+    document.getElementById('headerUserName').textContent = isAdmin(ui.currentUser)
+      ? 'Admin'
+      : 'Đ/c ' + ui.currentUser.fullName;
+    const roleChipEl = document.getElementById('headerUserRole');
+    if (isAdmin(ui.currentUser) || !ui.currentUser.title) {
+      roleChipEl.textContent = '';
+      roleChipEl.classList.add('hidden');
+    } else {
+      roleChipEl.textContent =
+        ui.currentUser.title +
+        (ui.currentUser.title === 'Phó trưởng phòng' && ui.currentUser.isAuthorizedDeputy ? ' (Ủy quyền)' : '');
+      roleChipEl.classList.remove('hidden');
+    }
 
     // 4. Active states & Badges cho Desktop Sidebar & Mobile Bottom Nav
     const unreadChat = getUnreadChatCount();
@@ -844,7 +908,7 @@
             {
               label: 'Đã xử lý',
               data: sortedNames.map(function (n) { return officerCounts[n].done; }),
-              backgroundColor: '#0b5d3b',
+              backgroundColor: '#3387fd',
               borderRadius: 4
             },
             {
@@ -1034,7 +1098,7 @@
       '</div>' +
       '<button type="button" class="my-task-toggle' +
       (ui.onlyMyTasks ? ' active' : '') +
-      '" id="btnToggleMyDocs">★ Việc của tôi</button>' +
+      '" id="btnToggleMyDocs">' + UI_ICONS.star + ' Việc của tôi</button>' +
       '</div>';
 
     // 5 Thẻ KPI bấm để lọc trực tiếp
@@ -1045,7 +1109,7 @@
       '<div class="panel">' +
       '<div class="filter-toolbar">' +
       '<div class="search-input-wrap">' +
-      '<span class="search-icon">🔍</span>' +
+      '<span class="search-icon">' + UI_ICONS.search + '</span>' +
       '<input type="text" id="docSearchInput" class="form-control" placeholder="Tìm số/ký hiệu (VD: 451/TTr-NV.IV), trích yếu, người tham mưu..." value="' +
       esc(ui.docSearch) +
       '">' +
@@ -1251,7 +1315,7 @@
         '<div class="row-actions">' +
         '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
         esc(d.id) +
-        '" title="Gắn thẻ văn bản này vào phòng Chat để trao đổi">💬 Trao đổi</button>' +
+        '" title="Gắn thẻ văn bản này vào phòng Chat để trao đổi">' + UI_ICONS.chat + ' Trao đổi</button>' +
         quickNextBtn +
         (canFullEdit || isMine
           ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
@@ -1315,7 +1379,7 @@
         '<div class="doc-card-actions">' +
         '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
         esc(d.id) +
-        '">💬 Trao đổi</button>' +
+        '">' + UI_ICONS.chat + ' Trao đổi</button>' +
         '<div class="row-actions">' +
         quickNextBtn +
         (canFullEdit || isMine
@@ -1409,11 +1473,17 @@
           showToast('Bạn không có quyền xóa văn bản này.', 'error');
           return;
         }
-        if (window.confirm('Xác nhận xóa văn bản số ' + doc.symbol + ' khỏi sổ?')) {
-          db.documents = db.documents.filter(function (x) { return x.id !== docId; });
-          saveAndRender();
-          showToast('Đã xóa văn bản ' + doc.symbol);
-        }
+        openConfirmModal({
+          title: 'Xóa văn bản khỏi sổ',
+          message: 'Bạn có chắc chắn muốn xóa văn bản số <strong>' + esc(doc.symbol) + '</strong> khỏi sổ văn bản không?',
+          confirmLabel: 'Xóa văn bản',
+          danger: true,
+          onConfirm: function () {
+            db.documents = db.documents.filter(function (x) { return x.id !== docId; });
+            saveAndRender();
+            showToast('Đã xóa văn bản ' + doc.symbol);
+          }
+        });
       });
     });
   }
@@ -1451,23 +1521,27 @@
     const initialType = SEED.classifyDocBySymbol(defaultSymbol);
 
     const staffSelectHtml = canAssignAnyone
-      ? '<select id="modalDocDrafter" class="form-control">' +
-        deptUsers
-          .map(function (u) {
-            return (
-              '<option value="' +
-              esc(u.id) +
-              '"' +
-              (u.id === selectedUserId ? ' selected' : '') +
-              '>Đ/c ' +
-              esc(u.fullName) +
-              ' – ' +
-              esc(u.title) +
-              '</option>'
-            );
-          })
-          .join('') +
-        '</select>'
+      ? (deptUsers.length > 0
+          ? '<select id="modalDocDrafter" class="form-control">' +
+            deptUsers
+              .map(function (u) {
+                return (
+                  '<option value="' +
+                  esc(u.id) +
+                  '"' +
+                  (u.id === selectedUserId ? ' selected' : '') +
+                  '>Đ/c ' +
+                  esc(u.fullName) +
+                  ' – ' +
+                  esc(u.title) +
+                  '</option>'
+                );
+              })
+              .join('') +
+            '</select>'
+          : '<input type="text" id="modalDocDrafter" class="form-control" value="' +
+            esc(existingDoc ? existingDoc.drafterRaw || '' : '') +
+            '" placeholder="Nhập tên cán bộ tham mưu">')
       : '<input type="text" class="form-control" disabled value="Đ/c ' +
         esc(ui.currentUser.fullName) +
         ' – ' +
@@ -1851,16 +1925,16 @@
       '<div class="book-tabs">' +
       '<button type="button" class="book-tab' +
       (ui.taskViewMode === 'list' ? ' active' : '') +
-      '" data-task-view="list">📋 Bảng danh sách công việc (' +
+      '" data-task-view="list">' + UI_ICONS.list + ' Bảng danh sách công việc (' +
       filteredTasks.length +
       ')</button>' +
       '<button type="button" class="book-tab' +
       (ui.taskViewMode === 'kanban' ? ' active' : '') +
-      '" data-task-view="kanban">📊 Bảng cột tiến độ (3 bước)</button>' +
+      '" data-task-view="kanban">' + UI_ICONS.kanban + ' Bảng cột tiến độ (3 bước)</button>' +
       '</div>' +
       '<button type="button" class="my-task-toggle' +
       (ui.onlyMyTasks ? ' active' : '') +
-      '" id="taskMyWorkToggle">★ Việc của tôi</button>' +
+      '" id="taskMyWorkToggle">' + UI_ICONS.star + ' Việc của tôi</button>' +
       '</div>';
 
     // 5 thẻ KPI công việc
@@ -1902,7 +1976,7 @@
     const filterBarHtml =
       '<div class="filter-toolbar">' +
       '<div class="search-input-wrap">' +
-      '<span class="search-icon">🔍</span>' +
+      '<span class="search-icon">' + UI_ICONS.search + '</span>' +
       '<input type="text" id="taskSearchInput" class="form-control" placeholder="Tìm tên công việc, số văn bản, cán bộ thực hiện..." value="' +
       esc(ui.taskSearch) +
       '">' +
@@ -2048,7 +2122,7 @@
         '<div style="height:100%;width:' +
         pct +
         '%;background:' +
-        (pct >= 100 ? '#10b981' : overdue ? '#dc2626' : '#0b5d3b') +
+        (pct >= 100 ? '#10b981' : overdue ? '#dc2626' : '#3387fd') +
         '"></div>' +
         '</div>' +
         '</div>';
@@ -2100,7 +2174,7 @@
         '<div class="row-actions">' +
         '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
         esc(t.id) +
-        '">💬 Trao đổi</button>' +
+        '">' + UI_ICONS.chat + ' Trao đổi</button>' +
         nextBtn +
         (canUpdate
           ? '<button type="button" class="btn btn-sm btn-secondary" data-task-edit="' +
@@ -2165,7 +2239,7 @@
         '<div class="doc-card-actions">' +
         '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
         esc(t.id) +
-        '">💬 Trao đổi</button>' +
+        '">' + UI_ICONS.chat + ' Trao đổi</button>' +
         '<div class="row-actions">' +
         nextBtn +
         (canUpdate
@@ -2255,11 +2329,10 @@
             esc(t.title) +
             '</div>' +
             '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">' +
-            '👤 <strong>' +
+            '<strong>' +
             esc(off.nameWithPrefix) +
-            '</strong> <span style="color:var(--text-muted)">(' +
-            esc(off.title) +
-            ')</span>' +
+            '</strong>' +
+            (off.title ? ' <span style="color:var(--text-muted)">(' + esc(off.title) + ')</span>' : '') +
             '</div>' +
             (conflict
               ? '<div style="font-size:11px;background:#fffbeb;color:#b45309;padding:4px 7px;border-radius:6px;margin-bottom:7px;border:1px solid #fde68a">⚠️ Cán bộ đang nghỉ/công tác đến ' +
@@ -2275,7 +2348,7 @@
             '<div class="row-actions">' +
             '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
             esc(t.id) +
-            '">💬</button>' +
+            '">' + UI_ICONS.chat + '</button>' +
             (t.status !== 'Đã xử lý' && (canManageDept(ui.currentUser, t.deptId) || isTaskMine(t, ui.currentUser))
               ? '<button type="button" class="btn btn-sm btn-secondary" data-task-advance="' +
                 esc(t.id) +
@@ -2352,11 +2425,17 @@
           showToast('Chỉ Lãnh đạo phòng / Admin mới có quyền xóa đầu việc.', 'error');
           return;
         }
-        if (window.confirm('Xác nhận xóa công việc: "' + task.title + '"?')) {
-          db.tasks = (db.tasks || []).filter(function (x) { return x.id !== taskId; });
-          saveAndRender();
-          showToast('Đã xóa công việc khỏi danh sách phòng.');
-        }
+        openConfirmModal({
+          title: 'Xóa công việc của phòng',
+          message: 'Xác nhận xóa đầu việc: <strong>"' + esc(task.title) + '"</strong> khỏi danh sách công việc?',
+          confirmLabel: 'Xóa công việc',
+          danger: true,
+          onConfirm: function () {
+            db.tasks = (db.tasks || []).filter(function (x) { return x.id !== taskId; });
+            saveAndRender();
+            showToast('Đã xóa công việc khỏi danh sách phòng.');
+          }
+        });
       });
     });
   }
@@ -2379,23 +2458,27 @@
       curResolved && curResolved.user ? curResolved.user.id : ui.currentUser.id;
 
     const staffSelectHtml = canAssignAnyone
-      ? '<select id="modalTaskAssignee" class="form-control">' +
-        deptUsers
-          .map(function (u) {
-            return (
-              '<option value="' +
-              esc(u.id) +
-              '"' +
-              (u.id === selectedUserId ? ' selected' : '') +
-              '>Đ/c ' +
-              esc(u.fullName) +
-              ' – ' +
-              esc(u.title) +
-              '</option>'
-            );
-          })
-          .join('') +
-        '</select>'
+      ? (deptUsers.length > 0
+          ? '<select id="modalTaskAssignee" class="form-control">' +
+            deptUsers
+              .map(function (u) {
+                return (
+                  '<option value="' +
+                  esc(u.id) +
+                  '"' +
+                  (u.id === selectedUserId ? ' selected' : '') +
+                  '>Đ/c ' +
+                  esc(u.fullName) +
+                  ' – ' +
+                  esc(u.title) +
+                  '</option>'
+                );
+              })
+              .join('') +
+            '</select>'
+          : '<input type="text" id="modalTaskAssignee" class="form-control" value="' +
+            esc(existingTask ? existingTask.assigneeRaw || '' : '') +
+            '" placeholder="Nhập tên cán bộ chủ trì thực hiện">')
       : '<input type="text" class="form-control" disabled value="Đ/c ' +
         esc(ui.currentUser.fullName) +
         ' – ' +
@@ -3046,11 +3129,17 @@
     container.querySelectorAll('[data-leave-del]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const id = btn.getAttribute('data-leave-del');
-        if (window.confirm('Xóa đơn đăng ký nghỉ phép này?')) {
-          db.leaves = db.leaves.filter(function (x) { return x.id !== id; });
-          saveAndRender();
-          showToast('Đã xóa đơn đăng ký nghỉ phép.');
-        }
+        openConfirmModal({
+          title: 'Xóa đơn nghỉ phép',
+          message: 'Bạn có chắc chắn muốn xóa đơn đăng ký nghỉ phép này không?',
+          confirmLabel: 'Xóa đơn',
+          danger: true,
+          onConfirm: function () {
+            db.leaves = db.leaves.filter(function (x) { return x.id !== id; });
+            saveAndRender();
+            showToast('Đã xóa đơn đăng ký nghỉ phép.');
+          }
+        });
       });
     });
   }
@@ -3176,7 +3265,7 @@
       return;
     }
     lv.status = decision;
-    lv.approvedBy = 'Đ/c ' + ui.currentUser.fullName;
+    lv.approvedBy = isAdmin(ui.currentUser) ? 'Admin' : 'Đ/c ' + ui.currentUser.fullName;
     saveAndRender();
     showToast(
       (decision === 'Đã duyệt' ? 'Đã phê duyệt ' : 'Đã từ chối ') +
@@ -3192,8 +3281,21 @@
 
     const canPickOther = canManageDept(ui.currentUser, targetDeptId);
     const deptStaff = db.users.filter(function (u) {
-      return u.deptId === targetDeptId && u.active !== false;
+      return u.deptId === targetDeptId && u.active !== false && u.role !== 'admin';
     });
+
+    if (canPickOther && deptStaff.length === 0) {
+      openConfirmModal({
+        title: 'Chưa có tài khoản cán bộ trong phòng',
+        message: 'Đơn vị <strong>' + esc(getDeptName(targetDeptId)) + '</strong> hiện chưa được cấp tài khoản cán bộ. Bạn có muốn chuyển sang mục <strong>Quản lý Nhân sự & Tài khoản</strong> để tạo tài khoản trước không?',
+        confirmLabel: 'Mở Quản lý Nhân sự',
+        danger: false,
+        onConfirm: function () {
+          switchTab('staff');
+        }
+      });
+      return;
+    }
 
     const userFieldHtml = canPickOther
       ? '<select id="lvUserId" class="form-control">' +
@@ -3444,9 +3546,9 @@
           '<span class="chat-sender-name">' +
           esc(m.senderName) +
           '</span>' +
-          '<span class="chat-sender-title">' +
-          esc(m.senderTitle) +
-          '</span>' +
+          (m.senderTitle
+            ? '<span class="chat-sender-title">' + esc(m.senderTitle) + '</span>'
+            : '') +
           '<span class="chat-time">' +
           esc(m.createdAt) +
           '</span>' +
@@ -3478,12 +3580,12 @@
       '<div class="chat-layout">' +
       '<div class="chat-topbar">' +
       '<div>' +
-      '<div class="chat-room-title">🔒 Kênh trao đổi nội bộ: ' +
+      '<div class="chat-room-title">' + UI_ICONS.lock + ' Kênh trao đổi nội bộ: ' +
       esc(getDeptName(activeRoom)) +
       '</div>' +
-      '<div style="font-size:11.5px;color:var(--text-muted)">Phòng chat khép kín (' +
+      '<div style="font-size:11.5px;color:var(--text-muted)">Phòng chat nội bộ khép kín (' +
       roomMembers.length +
-      ' cán bộ trong phòng + Lãnh đạo Thanh tra tỉnh)</div>' +
+      ' cán bộ trong phòng)</div>' +
       '</div>' +
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
       roomSelectorHtml +
@@ -3566,8 +3668,8 @@
         id: 'msg_' + Date.now(),
         deptId: activeRoom,
         senderId: ui.currentUser.id,
-        senderName: 'Đ/c ' + ui.currentUser.fullName,
-        senderTitle: ui.currentUser.title,
+        senderName: isAdmin(ui.currentUser) ? 'Admin' : 'Đ/c ' + ui.currentUser.fullName,
+        senderTitle: isAdmin(ui.currentUser) ? '' : ui.currentUser.title,
         text: text || 'Đề nghị phối hợp rà soát tiến độ văn bản đính kèm.',
         docRef: ui.chatAttachedDoc ? Object.assign({}, ui.chatAttachedDoc) : null,
         createdAt: nowDateTimeVN(),
@@ -3623,7 +3725,7 @@
       '<button type="button" class="btn btn-secondary" id="pickDocCancel">Hủy</button>' +
       '<button type="button" class="btn btn-primary" id="pickDocConfirm">Đính kèm vào Chat</button>';
 
-    openModal('Đính kèm thẻ văn bản vào phòng Chat', bodyHtml, footerHtml);
+    openModal('Đính kèm thẻ văn bản vào phòng Chat', bodyHtml, footerHtml, { size: 'sm' });
     document.getElementById('pickDocCancel').addEventListener('click', closeModal);
     document.getElementById('pickDocConfirm').addEventListener('click', function () {
       const selEl = document.getElementById('pickChatDocSelect');
@@ -3643,15 +3745,41 @@
   }
 
   /* ========================================================================
-     6. QUẢN LÝ NHÂN SỰ, LIÊN KẾT TÊN NGẮN & QUẢN LÝ PHÒNG BAN (ADMIN / TRƯỞNG PHÒNG)
+     6. QUẢN LÝ NHÂN SỰ ĐẾN CẤP TRƯỞNG PHÒNG & QUẢN TRỊ TÀI KHOẢN CÁC PHÒNG BAN
      ======================================================================== */
 
   function renderStaffAndDeptsView(container) {
-    const canEditStaff = canManageDept(
+    const adminMode = isAdmin(ui.currentUser);
+    const canEditStaff = adminMode || canManageDept(
       ui.currentUser,
       ui.scopeDeptId === 'ALL' ? null : ui.scopeDeptId
     );
-    const staffList = getScopedUsers();
+
+    // Nếu là Admin: cho phép lọc xem & quản lý tài khoản của TẤT CẢ các phòng ban khác nhau ngay tại bảng
+    const effectiveStaffDept = adminMode
+      ? (ui.scopeDeptId !== 'ALL' ? ui.scopeDeptId : ui.staffDeptFilter)
+      : ui.currentUser.deptId;
+
+    const allNonAdminUsers = db.users.filter(function (u) { return u.role !== 'admin'; });
+    const staffList = allNonAdminUsers.filter(function (u) {
+      if (effectiveStaffDept !== 'ALL' && u.deptId !== effectiveStaffDept) return false;
+      if (ui.staffSearch.trim()) {
+        const q = ui.staffSearch.trim().toLowerCase();
+        const hay = (
+          (u.fullName || '') +
+          ' ' +
+          (u.username || '') +
+          ' ' +
+          (u.title || '') +
+          ' ' +
+          getDeptName(u.deptId) +
+          ' ' +
+          (u.shortNames || []).join(' ')
+        ).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
 
     // Thống kê các "Tên ngắn" đang xuất hiện trong dữ liệu văn bản
     const unlinkedNames = [];
@@ -3665,15 +3793,20 @@
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Quản lý Nhân sự, Tài khoản & Phòng ban</h2>' +
-      '<p class="page-subtitle">Gán 5 mức chức danh chuẩn và liên kết "Tên ngắn" trong sổ văn bản cũ với tài khoản cán bộ</p>' +
+      '<h2 class="page-title">Quản lý Nhân sự, Tài khoản & Phòng ban (Đến cấp Trưởng phòng)</h2>' +
+      '<p class="page-subtitle">' +
+      (adminMode
+        ? 'Quản trị viên toàn quyền thêm, đổi mật khẩu, sửa, khóa và xóa tài khoản của tất cả các Phòng/Ban'
+        : 'Quản lý 5 mức chức danh từ Chuyên viên đến Trưởng phòng và liên kết tên ngắn cán bộ') +
+      '</p>' +
       '</div>' +
       '<div class="page-actions">' +
-      (isAdmin(ui.currentUser)
+      '<button type="button" class="btn btn-secondary" id="btnChangeMyPwd">' + UI_ICONS.key + ' Đổi mật khẩu của tôi</button>' +
+      (adminMode
         ? '<button type="button" class="btn btn-gold" id="btnAddDept">+ Thêm Phòng/Ban</button>'
         : '') +
       (canEditStaff
-        ? '<button type="button" class="btn btn-primary" id="btnAddStaff">+ Cấp tài khoản cán bộ</button>'
+        ? '<button type="button" class="btn btn-primary" id="btnAddStaff">+ Thêm tài khoản mới</button>'
         : '') +
       '</div>' +
       '</div>';
@@ -3685,33 +3818,29 @@
         esc(unlinkedNames.join(', ')) +
         '</strong>. Bấm "Sửa" vào cán bộ tương ứng để gắn tên ngắn tự động đồng bộ!</div>' +
         '</div>';
-    } else {
-      html +=
-        '<div class="alert-box alert-success">' +
-        '<div>✓ 100% tên ngắn cán bộ trong dữ liệu văn bản (<em>Tuấn Anh, Hùng, Lượng, Thủy, Hiếu, My, Duy, Hường...</em>) đã được liên kết chuẩn hóa sang định dạng <strong>Đ/c Họ tên – Chức danh</strong>.</div>' +
-        '</div>';
     }
 
-    // Khu vực Quản lý danh sách Phòng/Ban (chỉ hiển thị cho Admin)
-    if (isAdmin(ui.currentUser)) {
+    // Khu vực Quản lý danh sách Phòng/Ban (hiển thị cho Admin)
+    if (adminMode) {
       html +=
         '<div class="panel">' +
         '<div class="panel-header">' +
-        '<h3 class="panel-title">Danh sách các Phòng / Ban trực thuộc Thanh tra tỉnh Cao Bằng (' +
+        '<h3 class="panel-title">Danh sách các Phòng / Ban trực thuộc (' +
         db.departments.length +
-        ')</h3>' +
+        ' đơn vị — Quản lý đến cấp Trưởng phòng)</h3>' +
         '</div>' +
         '<div class="table-responsive">' +
         '<table class="data-table">' +
-        '<thead><tr><th>Mã đơn vị</th><th>Tên Phòng / Ban</th><th>Trưởng phòng đương nhiệm</th><th>Quân số</th><th>Văn bản 2026</th><th>Thao tác</th></tr></thead>' +
+        '<thead><tr><th>Mã đơn vị</th><th>Tên Phòng / Ban</th><th>Trưởng phòng</th><th>Nhân sự</th><th>Văn bản / Công việc</th><th>Thao tác quản trị</th></tr></thead>' +
         '<tbody>' +
         db.departments
           .map(function (dept) {
             const head = db.users.find(function (u) {
               return u.deptId === dept.id && (u.role === 'dept_head' || u.title === 'Trưởng phòng');
             });
-            const countStaff = db.users.filter(function (u) { return u.deptId === dept.id; }).length;
+            const countStaff = db.users.filter(function (u) { return u.deptId === dept.id && u.role !== 'admin'; }).length;
             const countDocs = db.documents.filter(function (d) { return d.deptId === dept.id; }).length;
+            const countTasks = (db.tasks || []).filter(function (t) { return t.deptId === dept.id; }).length;
             return (
               '<tr>' +
               '<td><span class="doc-symbol">' +
@@ -3723,24 +3852,29 @@
               esc(dept.description || '') +
               '</div></td>' +
               '<td>' +
-              (head ? '<strong>Đ/c ' + esc(head.fullName) + '</strong> (<code>' + esc(head.username) + '</code>)' : '<span style="color:#b45309">Chưa bổ nhiệm</span>') +
+              (head ? '<strong>Đ/c ' + esc(head.fullName) + '</strong> (<code>' + esc(head.username) + '</code>)' : '<span style="color:#b45309">Chưa có Trưởng phòng</span>') +
               '</td>' +
               '<td>' +
               countStaff +
-              ' cán bộ</td>' +
+              ' tài khoản</td>' +
               '<td>' +
               countDocs +
-              ' văn bản</td>' +
+              ' VB • ' +
+              countTasks +
+              ' CV</td>' +
               '<td><div class="row-actions">' +
-              '<button type="button" class="btn btn-sm btn-secondary" data-view-dept="' +
+              '<button type="button" class="btn btn-sm btn-primary" data-add-user-dept="' +
               esc(dept.id) +
-              '">Giám sát</button>' +
+              '">+ Thêm TK phòng này</button>' +
+              '<button type="button" class="btn btn-sm btn-secondary" data-assign-head="' +
+              esc(dept.id) +
+              '">+ Cấp TK Trưởng phòng</button>' +
               '<button type="button" class="btn btn-sm btn-secondary" data-edit-dept="' +
               esc(dept.id) +
               '">Sửa</button>' +
-              '<button type="button" class="btn btn-sm btn-primary" data-assign-head="' +
+              '<button type="button" class="btn btn-sm btn-danger" data-del-dept="' +
               esc(dept.id) +
-              '">Cấp TK Trưởng phòng</button>' +
+              '">Xóa</button>' +
               '</div></td>' +
               '</tr>'
             );
@@ -3749,84 +3883,133 @@
         '</tbody></table></div></div>';
     }
 
-    // Bảng danh sách cán bộ & liên kết tên ngắn
+    // Thanh lọc Phòng ban & Tìm kiếm tài khoản
+    const deptFilterHtml = adminMode && ui.scopeDeptId === 'ALL'
+      ? '<select id="staffDeptFilterSelect" class="form-control filter-select">' +
+        '<option value="ALL"' +
+        (ui.staffDeptFilter === 'ALL' ? ' selected' : '') +
+        '>Tất cả các Phòng/Ban (' +
+        allNonAdminUsers.length +
+        ' tài khoản)</option>' +
+        db.departments
+          .map(function (d) {
+            const cnt = allNonAdminUsers.filter(function (u) { return u.deptId === d.id; }).length;
+            return (
+              '<option value="' +
+              esc(d.id) +
+              '"' +
+              (ui.staffDeptFilter === d.id ? ' selected' : '') +
+              '>' +
+              esc(d.name) +
+              ' (' +
+              cnt +
+              ')</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      : '';
+
+    // Bảng danh sách cán bộ & tài khoản các phòng ban
     html +=
       '<div class="panel">' +
       '<div class="panel-header">' +
-      '<h3 class="panel-title">Danh sách Cán bộ & Liên kết Tên ngắn (' +
+      '<h3 class="panel-title">Danh sách Tài khoản & Nhân sự (' +
       staffList.length +
-      ' nhân sự)</h3>' +
+      ' tài khoản)</h3>' +
+      '</div>' +
+      '<div class="filter-toolbar">' +
+      '<div class="search-input-wrap">' +
+      '<span class="search-icon">' + UI_ICONS.search + '</span>' +
+      '<input type="text" id="staffSearchInput" class="form-control" placeholder="Tìm họ tên cán bộ, tên đăng nhập, chức danh, tên ngắn..." value="' +
+      esc(ui.staffSearch) +
+      '">' +
+      '</div>' +
+      deptFilterHtml +
       '</div>' +
       '<div class="table-responsive">' +
       '<table class="data-table">' +
-      '<thead><tr><th>Hiển thị chuẩn hóa</th><th>Tài khoản</th><th>Phòng</th><th>Tên ngắn liên kết VB cũ</th><th>Quỹ phép năm</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>' +
+      '<thead><tr><th>Họ tên & Chức danh (Đến cấp Trưởng phòng)</th><th>Tên đăng nhập</th><th>Phòng / Ban</th><th>Tên ngắn đồng bộ VB</th><th>Quỹ phép năm</th><th>Trạng thái</th><th>Thao tác tài khoản</th></tr></thead>' +
       '<tbody>' +
-      staffList
-        .map(function (u) {
-          const shorts = (u.shortNames || []).join(', ');
-          const rem = calcRemainingAnnualLeave(u);
-          const canManageThisUser = canManageDept(ui.currentUser, u.deptId);
-          return (
-            '<tr>' +
-            '<td>' +
-            '<div class="officer-display">Đ/c ' +
-            esc(u.fullName) +
-            ' – ' +
-            esc(u.title) +
-            '</div>' +
-            (u.title === 'Phó trưởng phòng' && u.isAuthorizedDeputy
-              ? '<span class="badge-status badge-done" style="margin-top:3px">Được ủy quyền điều hành & duyệt phép</span>'
-              : '') +
-            '</td>' +
-            '<td><code>' +
-            esc(u.username) +
-            '</code></td>' +
-            '<td>' +
-            esc(u.deptId) +
-            '</td>' +
-            '<td>' +
-            (shorts
-              ? '<span class="doc-type-tag cong-van">' + esc(shorts) + '</span>'
-              : '<span style="color:var(--text-muted)">—</span>') +
-            '</td>' +
-            '<td>Còn <strong>' +
-            rem +
-            '</strong> / ' +
-            (u.annualQuota || 12) +
-            ' ngày</td>' +
-            '<td>' +
-            (u.active !== false
-              ? '<span class="badge-status badge-done">Hoạt động</span>'
-              : '<span class="badge-status badge-overdue">Đã khóa</span>') +
-            '</td>' +
-            '<td><div class="row-actions">' +
-            (canManageThisUser
-              ? '<button type="button" class="btn btn-sm btn-secondary" data-edit-user="' +
-                esc(u.id) +
-                '">Sửa / Gán tên ngắn</button>' +
-                (u.id !== ui.currentUser.id
-                  ? '<button type="button" class="btn btn-sm ' +
-                    (u.active !== false ? 'btn-danger' : 'btn-success') +
-                    '" data-toggle-user="' +
+      (staffList.length === 0
+        ? '<tr><td colspan="7" style="text-align:center;padding:26px;color:var(--text-muted)">Chưa có tài khoản nào trong phạm vi đang chọn.</td></tr>'
+        : staffList
+            .map(function (u) {
+              const shorts = (u.shortNames || []).join(', ');
+              const rem = calcRemainingAnnualLeave(u);
+              const canManageThisUser = adminMode || canManageDept(ui.currentUser, u.deptId);
+              return (
+                '<tr>' +
+                '<td>' +
+                '<div class="officer-display">Đ/c ' +
+                esc(u.fullName) +
+                ' – ' +
+                esc(u.title) +
+                '</div>' +
+                (u.title === 'Phó trưởng phòng' && u.isAuthorizedDeputy
+                  ? '<span class="badge-status badge-done" style="margin-top:3px">Được ủy quyền điều hành & duyệt phép</span>'
+                  : '') +
+                '</td>' +
+                '<td><code>' +
+                esc(u.username) +
+                '</code></td>' +
+                '<td><strong>' +
+                esc(getDeptName(u.deptId)) +
+                '</strong></td>' +
+                '<td>' +
+                (shorts
+                  ? '<span class="doc-type-tag cong-van">' + esc(shorts) + '</span>'
+                  : '<span style="color:var(--text-muted)">—</span>') +
+                '</td>' +
+                '<td>Còn <strong>' +
+                rem +
+                '</strong> / ' +
+                (u.annualQuota || 12) +
+                ' ngày</td>' +
+                '<td>' +
+                (u.active !== false
+                  ? '<span class="badge-status badge-done">Hoạt động</span>'
+                  : '<span class="badge-status badge-overdue">Đã khóa</span>') +
+                '</td>' +
+                '<td><div class="row-actions">' +
+                (canManageThisUser
+                  ? '<button type="button" class="btn btn-sm btn-secondary" data-pwd-user="' +
                     esc(u.id) +
-                    '">' +
-                    (u.active !== false ? 'Khóa' : 'Mở khóa') +
-                    '</button>'
-                  : '')
-              : '<span style="font-size:12px;color:var(--text-muted)">Chỉ xem</span>') +
-            '</div></td>' +
-            '</tr>'
-          );
-        })
-        .join('') +
+                    '" title="Đổi mật khẩu tài khoản này">' + UI_ICONS.key + ' Đổi MK</button>' +
+                    '<button type="button" class="btn btn-sm btn-secondary" data-edit-user="' +
+                    esc(u.id) +
+                    '">Sửa</button>' +
+                    (u.id !== ui.currentUser.id
+                      ? '<button type="button" class="btn btn-sm ' +
+                        (u.active !== false ? 'btn-secondary' : 'btn-success') +
+                        '" data-toggle-user="' +
+                        esc(u.id) +
+                        '">' +
+                        (u.active !== false ? 'Khóa' : 'Mở') +
+                        '</button>' +
+                        '<button type="button" class="btn btn-sm btn-danger" data-del-user="' +
+                        esc(u.id) +
+                        '">Xóa</button>'
+                      : '')
+                  : '<span style="font-size:12px;color:var(--text-muted)">Chỉ xem</span>') +
+                '</div></td>' +
+                '</tr>'
+              );
+            })
+            .join('')) +
       '</tbody></table></div></div>';
 
     container.innerHTML = html;
 
+    document.getElementById('btnChangeMyPwd').addEventListener('click', function () {
+      openChangePasswordModal(ui.currentUser);
+    });
+
     const addStaffBtn = document.getElementById('btnAddStaff');
     if (addStaffBtn) {
       addStaffBtn.addEventListener('click', function () {
-        openUserModal(null, null);
+        const presetDept = effectiveStaffDept !== 'ALL' ? effectiveStaffDept : (db.departments[0] ? db.departments[0].id : 'NV.IV');
+        openUserModal(null, { presetDeptId: presetDept });
       });
     }
 
@@ -3837,11 +4020,29 @@
       });
     }
 
-    container.querySelectorAll('[data-view-dept]').forEach(function (btn) {
+    const staffDeptSel = document.getElementById('staffDeptFilterSelect');
+    if (staffDeptSel) {
+      staffDeptSel.addEventListener('change', function (e) {
+        ui.staffDeptFilter = e.target.value;
+        renderStaffAndDeptsView(container);
+      });
+    }
+
+    const staffSearchEl = document.getElementById('staffSearchInput');
+    staffSearchEl.addEventListener('input', function (e) {
+      ui.staffSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderStaffAndDeptsView(container);
+      const next = document.getElementById('staffSearchInput');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch (_) {}
+      }
+    });
+
+    container.querySelectorAll('[data-add-user-dept]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        ui.scopeDeptId = btn.getAttribute('data-view-dept');
-        ui.chatRoomDeptId = ui.scopeDeptId;
-        switchTab('dashboard');
+        openUserModal(null, { presetDeptId: btn.getAttribute('data-add-user-dept') });
       });
     });
 
@@ -3852,9 +4053,46 @@
       });
     });
 
+    container.querySelectorAll('[data-del-dept]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const deptId = btn.getAttribute('data-del-dept');
+        const dept = db.departments.find(function (x) { return x.id === deptId; });
+        if (!dept) return;
+        if (db.departments.length <= 1) {
+          showToast('Hệ thống cần giữ tối thiểu 01 phòng/ban hoạt động.', 'warn');
+          return;
+        }
+        const memberCount = db.users.filter(function (u) { return u.deptId === deptId && u.role !== 'admin'; }).length;
+        const msg = memberCount > 0
+          ? 'Phòng <strong>"' + esc(dept.name) + '"</strong> hiện có <strong>' + memberCount + '</strong> tài khoản. Xác nhận xóa phòng ban này cùng các tài khoản trực thuộc?'
+          : 'Xác nhận xóa đơn vị <strong>"' + esc(dept.name) + '"</strong> khỏi danh sách?';
+        openConfirmModal({
+          title: 'Xóa đơn vị Phòng / Ban',
+          message: msg,
+          confirmLabel: 'Xóa đơn vị',
+          danger: true,
+          onConfirm: function () {
+            db.departments = db.departments.filter(function (d) { return d.id !== deptId; });
+            db.users = db.users.filter(function (u) { return u.role === 'admin' || u.deptId !== deptId; });
+            if (ui.scopeDeptId === deptId) ui.scopeDeptId = 'ALL';
+            if (ui.staffDeptFilter === deptId) ui.staffDeptFilter = 'ALL';
+            saveAndRender();
+            showToast('Đã xóa đơn vị ' + dept.name);
+          }
+        });
+      });
+    });
+
     container.querySelectorAll('[data-assign-head]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         openUserModal(null, { presetDeptId: btn.getAttribute('data-assign-head'), presetHead: true });
+      });
+    });
+
+    container.querySelectorAll('[data-pwd-user]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const u = db.users.find(function (x) { return x.id === btn.getAttribute('data-pwd-user'); });
+        if (u) openChangePasswordModal(u);
       });
     });
 
@@ -3873,6 +4111,99 @@
         saveAndRender();
         showToast((u.active ? 'Đã mở khóa ' : 'Đã khóa ') + 'tài khoản Đ/c ' + u.fullName);
       });
+    });
+
+    container.querySelectorAll('[data-del-user]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const uid = btn.getAttribute('data-del-user');
+        const u = db.users.find(function (x) { return x.id === uid; });
+        if (!u) return;
+        if (u.id === ui.currentUser.id) {
+          showToast('Không thể tự xóa tài khoản đang đăng nhập.', 'error');
+          return;
+        }
+        if (!adminMode && !canManageDept(ui.currentUser, u.deptId)) {
+          showToast('Bạn không có quyền xóa tài khoản thuộc phòng ban khác.', 'error');
+          return;
+        }
+        openConfirmModal({
+          title: 'Xóa tài khoản người dùng',
+          message: 'Xác nhận xóa vĩnh viễn tài khoản <code>' + esc(u.username) + '</code> (<strong>Đ/c ' + esc(u.fullName) + '</strong> – ' + esc(getDeptName(u.deptId)) + ')?',
+          confirmLabel: 'Xóa tài khoản',
+          danger: true,
+          onConfirm: function () {
+            db.users = db.users.filter(function (x) { return x.id !== uid; });
+            saveAndRender();
+            showToast('Đã xóa tài khoản Đ/c ' + u.fullName + ' (' + getDeptName(u.deptId) + ')');
+          }
+        });
+      });
+    });
+  }
+
+  /**
+   * Cửa sổ Đổi mật khẩu nhanh (cho Admin đổi mật khẩu mọi tài khoản các phòng ban hoặc cá nhân tự đổi mật khẩu)
+   */
+  function openChangePasswordModal(targetUser) {
+    if (!targetUser) return;
+    const isSelf = ui.currentUser && ui.currentUser.id === targetUser.id;
+    const canResetWithoutOld = isAdmin(ui.currentUser) || (!isSelf && canManageDept(ui.currentUser, targetUser.deptId));
+
+    const bodyHtml =
+      '<div class="alert-box alert-info" style="margin-bottom:14px">' +
+      '<div>Tài khoản: <strong>' +
+      esc(targetUser.role === 'admin' ? targetUser.fullName : 'Đ/c ' + targetUser.fullName) +
+      '</strong> (Tên đăng nhập: <code>' +
+      esc(targetUser.username) +
+      '</code>' +
+      (targetUser.deptId && targetUser.deptId !== 'ALL' ? ' • ' + esc(getDeptName(targetUser.deptId)) : '') +
+      ')</div>' +
+      '</div>' +
+      (!canResetWithoutOld
+        ? '<div class="form-group">' +
+          '<label class="form-label">Mật khẩu hiện tại *</label>' +
+          '<input type="password" id="pwdCurrentInput" class="form-control" placeholder="Nhập mật khẩu hiện tại">' +
+          '</div>'
+        : '') +
+      '<div class="form-group">' +
+      '<label class="form-label">Mật khẩu mới *</label>' +
+      '<input type="password" id="pwdNewInput" class="form-control" placeholder="Nhập mật khẩu mới">' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0">' +
+      '<label class="form-label">Nhập lại mật khẩu mới *</label>' +
+      '<input type="password" id="pwdConfirmInput" class="form-control" placeholder="Xác nhận lại mật khẩu mới">' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="pwdModalCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="pwdModalSave">Lưu mật khẩu mới</button>';
+
+    openModal(isSelf ? 'Đổi mật khẩu tài khoản của tôi' : 'Đổi mật khẩu tài khoản cán bộ', bodyHtml, footerHtml, { size: 'sm' });
+
+    document.getElementById('pwdModalCancel').addEventListener('click', closeModal);
+    document.getElementById('pwdModalSave').addEventListener('click', function () {
+      if (!canResetWithoutOld) {
+        const curPwd = document.getElementById('pwdCurrentInput').value;
+        if (curPwd !== targetUser.password) {
+          showToast('Mật khẩu hiện tại không chính xác!', 'error');
+          return;
+        }
+      }
+      const newPwd = document.getElementById('pwdNewInput').value.trim();
+      const cfmPwd = document.getElementById('pwdConfirmInput').value.trim();
+      if (!newPwd) {
+        showToast('Vui lòng nhập mật khẩu mới.', 'error');
+        return;
+      }
+      if (newPwd !== cfmPwd) {
+        showToast('Mật khẩu xác nhận không khớp!', 'error');
+        return;
+      }
+
+      targetUser.password = newPwd;
+      closeModal();
+      saveAndRender();
+      showToast('Đã đổi mật khẩu cho tài khoản "' + targetUser.username + '" thành công!');
     });
   }
 
@@ -4202,30 +4533,25 @@
   }
 
   function renderCloudConfigView(container) {
-    const savedMeta = SYNC.getSavedFirebaseMeta();
-    const isOnline = ui.syncInfo.status === 'online';
     const canConfig = isAdmin(ui.currentUser) || canManageDept(ui.currentUser, ui.currentUser.deptId);
-    const defaultTemplate = SYNC.getPreconfiguredTemplate ? SYNC.getPreconfiguredTemplate() : {};
-    const configToDisplay = savedMeta && savedMeta.config ? savedMeta.config : defaultTemplate;
-    const prettyConfig = JSON.stringify(configToDisplay, null, 2);
     const snapshots = SYNC.getSnapshots ? SYNC.getSnapshots() : [];
 
     const snapshotsHtml =
       snapshots.length === 0
-        ? '<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:12.5px;background:var(--bg-subtle);border-radius:8px;border:1px dashed var(--border-strong)">Chưa có điểm sao lưu nhanh nào. Bấm <strong>"Tạo điểm sao lưu ngay"</strong> để lưu mốc dữ liệu an toàn.</div>'
+        ? '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px;background:var(--bg-subtle);border-radius:10px;border:1px dashed var(--border-strong)">Chưa có điểm sao lưu nhanh nào trên hệ thống. Bấm <strong>"+ Tạo điểm sao lưu ngay"</strong> để lưu mốc dữ liệu hiện tại.</div>'
         : '<div style="display:flex;flex-direction:column;gap:8px">' +
           snapshots
             .map(function (s) {
               return (
-                '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:8px;flex-wrap:wrap">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;flex-wrap:wrap">' +
                 '<div>' +
                 '<div style="font-weight:700;font-size:13px;color:var(--text-main)">' +
                 esc(s.label) +
                 ' <span style="font-weight:500;color:var(--text-muted)">(' +
                 esc(s.createdAt) +
                 ')</span></div>' +
-                '<div style="font-size:11.5px;color:var(--text-muted)">' +
-                (s.counts ? s.counts.tasks + ' công việc • ' + s.counts.docs + ' văn bản • ' + s.counts.leaves + ' đơn phép • ' + s.counts.users + ' nhân sự' : '') +
+                '<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">' +
+                (s.counts ? s.counts.tasks + ' công việc • ' + s.counts.docs + ' văn bản • ' + s.counts.leaves + ' đơn phép • ' + s.counts.users + ' tài khoản' : '') +
                 '</div>' +
                 '</div>' +
                 '<div class="row-actions">' +
@@ -4247,81 +4573,35 @@
     const html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Lưu trữ Firebase & Sao lưu dữ liệu</h2>' +
-      '<p class="page-subtitle">Quản lý lưu trữ đám mây thời gian thực và sao lưu an toàn dữ liệu của <strong>' +
+      '<h2 class="page-title">Sao lưu & Khôi phục dữ liệu</h2>' +
+      '<p class="page-subtitle">Quản lý các bản sao lưu dự phòng và kết xuất tổng hợp dữ liệu của <strong>' +
       esc(getDeptName(ui.scopeDeptId)) +
       '</strong></p>' +
       '</div>' +
+      '<div class="page-actions">' +
+      '<button type="button" class="btn btn-primary" id="btnCreateSnapshot">+ Tạo điểm sao lưu ngay</button>' +
       '</div>' +
-      '<div class="alert-box ' +
-      (isOnline ? 'alert-success' : 'alert-info') +
-      '">' +
-      '<div><strong>Trạng thái lưu trữ hiện tại:</strong> ' +
-      esc(ui.syncInfo.detail || 'Đang lưu trữ tự động trên thiết bị') +
-      ' — Mọi thao tác thêm/sửa văn bản, công việc và lịch nghỉ phép đều được ghi nhận tức thời.</div>' +
       '</div>' +
       '<div class="form-grid-2">' +
-      // CỘT 1: SAO LƯU DỮ LIỆU
       '<div class="panel">' +
-      '<div class="panel-header"><h3 class="panel-title">1. Sao lưu & Khôi phục dữ liệu an toàn</h3></div>' +
+      '<div class="panel-header"><h3 class="panel-title">1. Kết xuất & Khôi phục tệp sao lưu</h3></div>' +
       '<div class="panel-body">' +
-      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Kết xuất định kỳ toàn bộ dữ liệu công việc, sổ văn bản, lịch nghỉ phép ra tệp <strong>Excel (.xlsx)</strong> hoặc tệp dự phòng hệ thống <strong>(.json)</strong> để lưu trữ lâu dài.</p>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">' +
-      '<button type="button" class="btn btn-primary" id="btnExportAllExcel">⬇ Sao lưu ra Excel (.XLSX)</button>' +
-      '<button type="button" class="btn btn-secondary" id="btnBackupJson">⬇ Tải tệp sao lưu (.JSON)</button>' +
+      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary);line-height:1.55">Hệ thống tự động lưu trữ mọi thao tác cập nhật văn bản, công việc, nhân sự và lịch nghỉ phép. Bạn có thể tải về tệp <strong>Excel (.xlsx)</strong> nhiều bảng tính để báo cáo hoặc tệp <strong>(.json)</strong> để lưu trữ dự phòng dài hạn.</p>' +
+      '<div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">' +
+      '<button type="button" class="btn btn-primary" style="justify-content:center;padding:11px 16px" id="btnExportAllExcel">Sao lưu toàn bộ ra tệp Excel (.XLSX)</button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:center;padding:10px 16px" id="btnBackupJson">Tải tệp sao lưu hệ thống (.JSON)</button>' +
       (canConfig
-        ? '<label class="btn btn-secondary" style="cursor:pointer">⬆ Khôi phục từ tệp JSON<input type="file" id="inputRestoreJson" accept=".json" class="hidden"></label>'
+        ? '<label class="btn btn-secondary" style="justify-content:center;padding:10px 16px;cursor:pointer">Khôi phục dữ liệu từ tệp (.JSON)<input type="file" id="inputRestoreJson" accept=".json" class="hidden"></label>'
         : '') +
       '</div>' +
-      '<div style="border-top:1px solid var(--border-color);padding-top:14px">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
-      '<strong style="font-size:13px">Điểm sao lưu nhanh trên hệ thống (' +
-      snapshots.length +
-      ')</strong>' +
-      '<button type="button" class="btn btn-sm btn-gold" id="btnCreateSnapshot">+ Tạo điểm sao lưu ngay</button>' +
-      '</div>' +
-      snapshotsHtml +
       '</div>' +
       '</div>' +
-      '</div>' +
-      // CỘT 2: CẤU HÌNH ĐỒNG BỘ FIREBASE ĐỊNH SẴN
       '<div class="panel">' +
-      '<div class="panel-header"><h3 class="panel-title">2. Kết nối đồng bộ Firebase thời gian thực</h3></div>' +
+      '<div class="panel-header"><h3 class="panel-title">2. Lịch sử điểm sao lưu nhanh (' +
+      snapshots.length +
+      ')</h3></div>' +
       '<div class="panel-body">' +
-      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Hệ thống đã tích hợp sẵn cấu trúc cơ sở dữ liệu <strong>Firebase Realtime Database / Firestore</strong> để đồng bộ dữ liệu tức thời giữa máy tính và điện thoại của cán bộ trong đơn vị.</p>' +
-      '<div class="form-group">' +
-      '<label class="form-label">Phương thức lưu trữ Firebase</label>' +
-      '<select id="fbModeSelect" class="form-control"' +
-      (!canConfig ? ' disabled' : '') +
-      '>' +
-      '<option value="auto"' +
-      (!savedMeta || savedMeta.mode === 'auto' ? ' selected' : '') +
-      '>Tự động nhận diện (Realtime Database / Firestore)</option>' +
-      '<option value="rtdb"' +
-      (savedMeta && savedMeta.mode === 'rtdb' ? ' selected' : '') +
-      '>Firebase Realtime Database</option>' +
-      '<option value="firestore"' +
-      (savedMeta && savedMeta.mode === 'firestore' ? ' selected' : '') +
-      '>Firebase Cloud Firestore</option>' +
-      '</select>' +
-      '</div>' +
-      '<div class="form-group">' +
-      '<label class="form-label">Thông số máy chủ Firebase (<code>firebaseConfig</code>)</label>' +
-      '<textarea id="fbConfigTextarea" class="form-control" rows="8" style="font-family:monospace;font-size:12px" ' +
-      (!canConfig ? 'disabled ' : '') +
-      '>' +
-      esc(prettyConfig) +
-      '</textarea>' +
-      '</div>' +
-      (canConfig
-        ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-          '<button type="button" class="btn btn-primary" id="btnConnectFb">Lưu & Kết nối Firebase</button>' +
-          '<button type="button" class="btn btn-secondary" id="btnPushCloudNow">Đồng bộ dữ liệu ngay</button>' +
-          (isOnline
-            ? '<button type="button" class="btn btn-danger" id="btnDisconnectFb">Tạm ngắt đồng bộ</button>'
-            : '') +
-          '</div>'
-        : '<div style="font-size:12.5px;color:var(--text-muted)">Liên hệ Quản trị viên hoặc Trưởng phòng khi cần cập nhật thông số máy chủ Firebase.</div>') +
+      snapshotsHtml +
       '</div>' +
       '</div>' +
       '</div>';
@@ -4346,61 +4626,36 @@
         const snapId = btn.getAttribute('data-restore-snap');
         const found = (SYNC.getSnapshots() || []).find(function (s) { return s.id === snapId; });
         if (!found || !found.data) return;
-        if (window.confirm('Khôi phục toàn bộ dữ liệu hệ thống về mốc "' + found.createdAt + '"?')) {
-          db = JSON.parse(JSON.stringify(found.data));
-          saveAndRender();
-          showToast('Đã khôi phục dữ liệu về mốc ' + found.createdAt + '!');
-        }
+        openConfirmModal({
+          title: 'Khôi phục dữ liệu hệ thống',
+          message: 'Bạn có chắc chắn muốn khôi phục toàn bộ dữ liệu về mốc sao lưu lúc <strong>' + esc(found.createdAt) + '</strong> không?',
+          confirmLabel: 'Khôi phục ngay',
+          danger: false,
+          onConfirm: function () {
+            db = JSON.parse(JSON.stringify(found.data));
+            saveAndRender();
+            showToast('Đã khôi phục dữ liệu về mốc ' + found.createdAt + '!');
+          }
+        });
       });
     });
 
     container.querySelectorAll('[data-del-snap]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        SYNC.deleteSnapshot(btn.getAttribute('data-del-snap'));
-        renderCloudConfigView(container);
-      });
-    });
-
-    const btnConnect = document.getElementById('btnConnectFb');
-    if (btnConnect) {
-      btnConnect.addEventListener('click', function () {
-        const raw = document.getElementById('fbConfigTextarea').value;
-        const mode = document.getElementById('fbModeSelect').value;
-        const parsed = SYNC.parseFirebaseConfigInput(raw);
-        if (!parsed || !parsed.apiKey) {
-          showToast('Vui lòng điền khóa apiKey hợp lệ trong cấu hình Firebase để kích hoạt máy chủ Cloud!', 'warn');
-          return;
-        }
-        SYNC.saveFirebaseMeta({ enabled: true, mode: mode, config: parsed });
-        const res = SYNC.connectFirebase(parsed, mode, function () { return db; });
-        showToast(res.message, res.ok ? 'success' : 'error');
-        renderCloudConfigView(container);
-      });
-    }
-
-    const btnPush = document.getElementById('btnPushCloudNow');
-    if (btnPush) {
-      btnPush.addEventListener('click', function () {
-        if (SYNC.getActiveEngine() === 'offline') {
-          SYNC.persistState(db);
-          showToast('Đã lưu dữ liệu an toàn trên thiết bị. Nhập apiKey Firebase nếu cần đồng bộ lên Cloud.', 'success');
-          return;
-        }
-        SYNC.pushToCloud(db).then(function (ok) {
-          showToast(ok ? 'Đã đồng bộ toàn bộ dữ liệu lên máy chủ Firebase!' : 'Lỗi đồng bộ dữ liệu Firebase.', ok ? 'success' : 'error');
+        const snapId = btn.getAttribute('data-del-snap');
+        openConfirmModal({
+          title: 'Xóa điểm sao lưu',
+          message: 'Xác nhận xóa điểm sao lưu này khỏi danh sách lịch sử?',
+          confirmLabel: 'Xóa điểm sao lưu',
+          danger: true,
+          onConfirm: function () {
+            SYNC.deleteSnapshot(snapId);
+            renderCloudConfigView(container);
+            showToast('Đã xóa điểm sao lưu.');
+          }
         });
       });
-    }
-
-    const btnDisc = document.getElementById('btnDisconnectFb');
-    if (btnDisc) {
-      btnDisc.addEventListener('click', function () {
-        SYNC.disconnectFirebase();
-        SYNC.saveFirebaseMeta(null);
-        showToast('Đã tạm ngắt đồng bộ máy chủ, dữ liệu tiếp tục lưu tự động trên máy.');
-        renderCloudConfigView(container);
-      });
-    }
+    });
 
     document.getElementById('btnBackupJson').addEventListener('click', function () {
       const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
@@ -4456,17 +4711,15 @@
     const html =
       '<div class="panel">' +
       '<div class="panel-body" style="display:flex;align-items:center;gap:14px">' +
-      '<div class="user-avatar-sm" style="width:52px;height:52px;font-size:18px">' +
-      esc(getInitials(u.fullName)) +
+      '<div class="user-avatar-sm" style="width:52px;height:52px;font-size:18px;background:var(--brand-primary-light);color:var(--brand-primary-dark)">' +
+      esc(isAdmin(u) ? 'AD' : getInitials(u.fullName)) +
       '</div>' +
       '<div style="flex:1">' +
-      '<div style="font-size:16px;font-weight:800;color:var(--text-main)">Đ/c ' +
-      esc(u.fullName) +
+      '<div style="font-size:16px;font-weight:800;color:var(--text-main)">' +
+      (isAdmin(u) ? 'Admin' : 'Đ/c ' + esc(u.fullName)) +
       '</div>' +
-      '<div style="font-size:13px;font-weight:600;color:var(--brand-primary)">' +
-      esc(u.title) +
-      ' • ' +
-      esc(getDeptName(u.deptId)) +
+      '<div style="font-size:13px;font-weight:600;color:var(--brand-primary-dark)">' +
+      (isAdmin(u) ? 'Hệ thống quản lý văn bản, nội bộ' : esc(u.title) + ' • ' + esc(getDeptName(u.deptId))) +
       '</div>' +
       '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Công việc đang xử lý: <strong>' +
       myTasks.length +
@@ -4481,14 +4734,15 @@
       '<div class="panel">' +
       '<div class="panel-header"><h3 class="panel-title">Tiện ích & Quản trị đơn vị</h3></div>' +
       '<div class="panel-body" style="display:flex;flex-direction:column;gap:10px">' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoKanban"><span>📋 Phân công & Xuất Excel công việc (' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoKanban"><span>Phân công & Xuất Excel công việc (' +
       myTasks.length +
       ' việc của tôi)</span><span>→</span></button>' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoMyTasks"><span>📄 Văn bản tôi tham mưu (' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoMyTasks"><span>Văn bản tôi tham mưu (' +
       myDocs.length +
       ' đang xử lý)</span><span>→</span></button>' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoStaff"><span>👥 Quản lý Nhân sự & Tài khoản</span><span>→</span></button>' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoCloud"><span>💾 Lưu trữ Firebase & Sao lưu dữ liệu</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoStaff"><span>Quản lý Nhân sự & Tài khoản</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobChangePwdBtn"><span>Đổi mật khẩu tài khoản</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoCloud"><span>Sao lưu & Khôi phục dữ liệu</span><span>→</span></button>' +
       '<button type="button" class="btn btn-danger" style="justify-content:center;padding:12px 14px;margin-top:6px" id="mobLogoutBtn">Đăng xuất khỏi hệ thống</button>' +
       '</div>' +
       '</div>';
@@ -4504,6 +4758,9 @@
     });
     document.getElementById('mobGoStaff').addEventListener('click', function () {
       switchTab('staff');
+    });
+    document.getElementById('mobChangePwdBtn').addEventListener('click', function () {
+      openChangePasswordModal(ui.currentUser);
     });
     document.getElementById('mobGoCloud').addEventListener('click', function () {
       switchTab('cloud');
@@ -4540,7 +4797,7 @@
       applyLoginUser(user, remember, true);
       ui.activeTab = 'dashboard';
       renderShell();
-      showToast('Xin chào Đ/c ' + user.fullName + ' (' + user.title + ')');
+      showToast(isAdmin(user) ? 'Đăng nhập hệ thống thành công!' : 'Xin chào Đ/c ' + user.fullName + ' (' + user.title + ')');
     });
 
     // Menu Sidebar Desktop & Bottom Nav Mobile
@@ -4551,14 +4808,20 @@
     });
 
     document.getElementById('headerLogoutBtn').addEventListener('click', logout);
-    document.getElementById('headerSyncPill').addEventListener('click', function () {
-      switchTab('cloud');
-    });
+    const userChipEl = document.getElementById('headerUserChip');
+    if (userChipEl) {
+      userChipEl.addEventListener('click', function () {
+        if (ui.currentUser) openChangePasswordModal(ui.currentUser);
+      });
+    }
 
-    // Đóng Modal
+    // Đóng Modal (nút Đóng, click nền hoặc phím Escape)
     document.getElementById('appModalClose').addEventListener('click', closeModal);
     document.getElementById('appModalBackdrop').addEventListener('click', function (e) {
       if (e.target.id === 'appModalBackdrop') closeModal();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeModal();
     });
 
     // Khởi tạo lắng nghe đồng bộ Firebase / LocalStorage đa tab

@@ -6,9 +6,9 @@
 (function (window) {
   'use strict';
 
-  const STORAGE_DATA_KEY = 'ttcb_nv4_app_data_2026_v1';
-  const STORAGE_FB_CFG_KEY = 'ttcb_nv4_firebase_config_v1';
-  const STORAGE_SNAPSHOTS_KEY = 'ttcb_data_snapshots_v1';
+  const STORAGE_DATA_KEY = 'ttcb_app_data_2026_v3';
+  const STORAGE_FB_CFG_KEY = 'ttcb_firebase_config_v3';
+  const STORAGE_SNAPSHOTS_KEY = 'ttcb_data_snapshots_v3';
 
   /**
    * Cấu hình Firebase mặc định tích hợp sẵn của hệ thống.
@@ -92,8 +92,16 @@
           // Tự động bổ sung bảng Công việc (tasks) nếu phiên lưu trữ cũ chưa có
           if (!Array.isArray(parsed.tasks)) {
             parsed.tasks = fresh.tasks || [];
-            saveLocalOnly(parsed);
           }
+          // Chuẩn hóa tài khoản Admin không ghi tên cá nhân
+          parsed.users.forEach(function (u) {
+            if (u.role === 'admin') {
+              u.fullName = 'Admin';
+              u.title = '';
+              u.shortNames = [];
+            }
+          });
+          saveLocalOnly(parsed);
           return parsed;
         }
       }
