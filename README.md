@@ -1,22 +1,10 @@
 # Hệ thống quản lý văn bản, nhân sự — Thanh tra tỉnh Cao Bằng
 
-Ứng dụng Web Single Page Application (SPA) tĩnh, thiết kế chuẩn **Mobile-First & Responsive**, tích hợp sẵn dữ liệu năm **2026** của **Phòng Nghiệp vụ IV (NV.IV)** và hỗ trợ đồng bộ đa thiết bị theo thời gian thực qua **Firebase Realtime Database / Cloud Firestore** khi triển khai trên **GitHub Pages**.
+Ứng dụng quản lý văn bản, phân công công việc, theo dõi lịch nghỉ phép và trao đổi nội bộ theo từng Phòng/Ban thuộc **Thanh tra tỉnh Cao Bằng**.
 
-## Tính năng nổi bật
-1. **Nhận diện thương hiệu ngành Thanh tra Việt Nam:** Header gắn biểu trưng ngành Thanh tra Việt Nam, tự động chuyển đổi giữa **Sidebar + Bảng dữ liệu** trên máy tính (`>= 768px`) và **Card View + Bottom Navigation Bar 5 tab** trên điện thoại (`< 768px`).
-2. **Phân quyền 3 cấp & Liên kết "Tên ngắn":**
-   - **Admin (Lãnh đạo Thanh tra tỉnh):** Quản lý Phòng/Ban, cấp tài khoản Trưởng phòng, chuyển góc nhìn giám sát từng phòng hoặc toàn cơ quan.
-   - **Trưởng phòng & Phó Trưởng phòng được ủy quyền:** Quản lý 5 mức chức danh (`Trưởng phòng`, `Phó trưởng phòng`, `Thanh tra viên chính`, `Thanh tra viên`, `Chuyên viên`), liên kết tên ngắn (*Tuấn Anh, My, Thủy, Hiếu, Duy, Hường, Hùng, Lượng*) thành chuẩn `Đ/c Họ tên – Chức danh`, giao việc và duyệt đơn nghỉ phép.
-   - **Cán bộ / Chuyên viên:** Lọc nhanh *"Việc của tôi"*, thêm văn bản tham mưu, cập nhật tiến độ, đăng ký nghỉ phép và chat nội bộ.
-3. **Sổ văn bản & Tự động nhận diện thể loại văn bản:**
-   - Tách 2 sổ (*Sổ văn bản tham mưu* và *Sổ văn bản đi của phòng*).
-   - Tự động phân loại ký hiệu `.../TTr-NV.IV`, `.../NV.IV` là **Công văn** (`TTr` = Thanh tra), và nhận diện chính xác `/BC-`, `/QĐ-`, `/TB-`, `/BB-`, `/CTr-`, `/KH-`, `/GUQ-`, `/KL-`, `/PĐX-`.
-   - 5 thẻ KPI lọc nhanh + 3 biểu đồ tương tác Chart.js.
-4. **Quản lý Lịch nghỉ phép & Cảnh báo giao việc:**
-   - 4 thẻ quân số, bảng Timeline trực quan theo tháng, tự động trừ quỹ phép năm khi duyệt và **cảnh báo tức thời nếu giao văn bản cho cán bộ đang nghỉ phép/công tác**.
-5. **Kênh Chat nội bộ khép kín theo Phòng:** Đính kèm trực tiếp thẻ trích dẫn văn bản bằng nút **"Trao đổi"** để đôn đốc tiến độ đúng trọng tâm.
-
-## Triển khai lên GitHub Pages
-1. Đẩy toàn bộ mã nguồn thư mục này (`index.html`, `.nojekyll`, `assets/`) lên GitHub Repository.
-2. Vào **Settings → Pages → Build and deployment → Source: Deploy from a branch (`main` / `/ (root)`)** → **Save**.
-3. Mở trang web trên GitHub Pages, vào mục **Cấu hình Cloud & GitHub** và dán `firebaseConfig` để đồng bộ dữ liệu thời gian thực trên mọi thiết bị.
+## Tính năng chính
+1. **Nhận diện tự động theo đơn vị đăng nhập:** Hiển thị biểu trưng chính thức ngành Thanh tra Việt Nam và tự động cập nhật tên Phòng/Ban đăng nhập trực tiếp dưới dòng **Thanh tra tỉnh Cao Bằng**.
+2. **Sổ văn bản (Tham mưu • Văn bản đi):** Tự động nhận diện thể loại văn bản từ Số/Ký hiệu, liên kết tên ngắn cán bộ sang chuẩn `Đ/c Họ tên – Chức danh`, thống kê 5 thẻ KPI và 3 biểu đồ tương tác, hỗ trợ kết xuất Excel (`.xlsx`).
+3. **Phân công & Quản lý công việc của phòng:** Cho phép thêm mới công việc, giao cán bộ chủ trì / phối hợp (cảnh báo tự động nếu cán bộ đang nghỉ phép/công tác), theo dõi tiến độ `%`, nhập danh sách công việc từ Excel và **xuất báo cáo Excel (`.xlsx`) công việc của phòng**.
+4. **Quản lý Nhân sự & Lịch nghỉ phép:** Quản lý 5 mức chức danh chuẩn, bảng Timeline lịch nghỉ trực quan theo tháng, phê duyệt đơn nghỉ phép tự động trừ quỹ phép năm.
+5. **Lưu trữ Firebase & Sao lưu dữ liệu:** Cấu hình sẵn cơ chế lưu trữ tự động & đồng bộ Firebase thời gian thực, hỗ trợ tạo điểm sao lưu nhanh tại chỗ và sao lưu tổng hợp toàn bộ dữ liệu ra Excel (`.xlsx`) / `.json`.

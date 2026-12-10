@@ -1007,7 +1007,7 @@
       '</strong> (tự động nhận diện thể loại từ Số/Ký hiệu)</p>' +
       '</div>' +
       '<div class="page-actions">' +
-      '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">Xuất Excel (CSV)</button>' +
+      '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">⬇ Xuất Excel</button>' +
       '<button type="button" class="btn btn-primary" id="btnOpenNewDoc">+ Vào sổ văn bản</button>' +
       '</div>' +
       '</div>';
@@ -1661,10 +1661,54 @@
   }
 
   function exportDocsToCsv(docs) {
-    const headers = ['Số/Ký hiệu', 'Loại văn bản', 'Sổ', 'Phòng', 'Ngày ban hành', 'Hạn xử lý', 'Trích yếu', 'Người tham mưu', 'Chức danh', 'Trạng thái'];
-    const rows = docs.map(function (d) {
+    const deptLabel = getDeptName(ui.scopeDeptId);
+    const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
+
+    if (window.XLSX) {
+      const aoa = [
+        ['THANH TRA TỈNH CAO BẰNG'],
+        [deptLabel.toUpperCase()],
+        ['SỔ THỐNG KÊ VĂN BẢN THAM MƯU & VĂN BẢN ĐI (Ngày xuất: ' + formatDateVN(getTodayISO()) + ')'],
+        [],
+        ['STT', 'Số / Ký hiệu', 'Loại văn bản', 'Loại sổ', 'Đơn vị', 'Ngày ban hành', 'Hạn xử lý', 'Trích yếu nội dung', 'Nơi nhận', 'Cán bộ tham mưu', 'Chức danh', 'Độ khẩn', 'Trạng thái', 'Ghi chú']
+      ];
+      docs.forEach(function (d, idx) {
+        const off = resolveOfficer(d.drafterRaw, d.deptId);
+        aoa.push([
+          idx + 1,
+          d.symbol || '',
+          d.docType || SEED.classifyDocBySymbol(d.symbol),
+          d.book === 'tham_muu' ? 'Sổ văn bản tham mưu' : 'Sổ văn bản đi của phòng',
+          getDeptName(d.deptId),
+          formatDateVN(d.issueDate),
+          formatDateVN(d.deadline),
+          d.summary || '',
+          d.recipient || '',
+          off.nameWithPrefix,
+          off.title,
+          d.urgency || 'Thường',
+          d.status || '',
+          d.note || ''
+        ]);
+      });
+      const ws = window.XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [
+        { wch: 6 }, { wch: 16 }, { wch: 15 }, { wch: 22 }, { wch: 20 },
+        { wch: 13 }, { wch: 13 }, { wch: 48 }, { wch: 26 }, { wch: 24 },
+        { wch: 20 }, { wch: 12 }, { wch: 15 }, { wch: 28 }
+      ];
+      const wb = window.XLSX.utils.book_new();
+      window.XLSX.utils.book_append_sheet(wb, ws, 'So_Van_Ban');
+      window.XLSX.writeFile(wb, 'So_Van_Ban_' + fileTag + '_' + getTodayISO() + '.xlsx');
+      showToast('Đã xuất tệp Excel (.xlsx) gồm ' + docs.length + ' văn bản!');
+      return;
+    }
+
+    const headers = ['STT', 'Số/Ký hiệu', 'Loại văn bản', 'Sổ', 'Phòng', 'Ngày ban hành', 'Hạn xử lý', 'Trích yếu', 'Người tham mưu', 'Chức danh', 'Trạng thái'];
+    const rows = docs.map(function (d, idx) {
       const off = resolveOfficer(d.drafterRaw, d.deptId);
       const cols = [
+        idx + 1,
         d.symbol,
         d.docType || SEED.classifyDocBySymbol(d.symbol),
         d.book === 'tham_muu' ? 'Sổ tham mưu' : 'Sổ VB đi phòng',
@@ -1676,18 +1720,14 @@
         off.title,
         d.status
       ];
-      return cols
-        .map(function (c) {
-          return '"' + String(c || '').replace(/"/g, '""') + '"';
-        })
-        .join(',');
+      return cols.map(function (c) { return '"' + String(c || '').replace(/"/g, '""') + '"'; }).join(',');
     });
     const csvContent = '\uFEFF' + headers.join(',') + '\n' + rows.join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'So_Van_Ban_' + ui.scopeDeptId + '_2026.csv';
+    a.download = 'So_Van_Ban_' + fileTag + '_' + getTodayISO() + '.csv';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1696,46 +1736,483 @@
   }
 
   /* ========================================================================
-     3. PHÂN CÔNG CÔNG VIỆC (BẢNG KANBAN TIẾN ĐỘ & CẢNH BÁO NGHỈ PHÉP)
+     3. PHÂN CÔNG & QUẢN LÝ CÔNG VIỆC CỦA PHÒNG (THÊM MỚI, NHẬP/XUẤT EXCEL, KANBAN)
      ======================================================================== */
 
+  function computeTaskKpis(tasks) {
+    let todo = 0;
+    let doing = 0;
+    let done = 0;
+    let overdue = 0;
+    tasks.forEach(function (t) {
+      if (t.status === 'Chưa xử lý') todo++;
+      else if (t.status === 'Đang xử lý') doing++;
+      else if (t.status === 'Đã xử lý') done++;
+      if (isTaskOverdue(t)) overdue++;
+    });
+    return { total: tasks.length, todo: todo, doing: doing, done: done, overdue: overdue };
+  }
+
   function renderTasksView(container) {
-    const docs = getScopedDocs().filter(function (d) {
-      if (ui.onlyMyTasks && !isDocMine(d, ui.currentUser)) return false;
+    const allTasks = getScopedTasks().filter(function (t) {
+      if (ui.onlyMyTasks && !isTaskMine(t, ui.currentUser)) return false;
       return true;
     });
 
-    const cols = [
-      { status: 'Chưa xử lý', title: 'Chưa xử lý', badgeCls: 'badge-todo' },
-      { status: 'Đang xử lý', title: 'Đang xử lý', badgeCls: 'badge-doing' },
-      { status: 'Đã xử lý', title: 'Đã xử lý (Gần đây)', badgeCls: 'badge-done' }
-    ];
+    const kpis = computeTaskKpis(allTasks);
+
+    const filteredTasks = allTasks
+      .filter(function (t) {
+        if (ui.taskKpiFilter === 'todo' && t.status !== 'Chưa xử lý') return false;
+        if (ui.taskKpiFilter === 'doing' && t.status !== 'Đang xử lý') return false;
+        if (ui.taskKpiFilter === 'done' && t.status !== 'Đã xử lý') return false;
+        if (ui.taskKpiFilter === 'overdue' && !isTaskOverdue(t)) return false;
+        if (ui.taskCategoryFilter !== 'all' && t.category !== ui.taskCategoryFilter) return false;
+        if (ui.taskAssigneeFilter !== 'all') {
+          const res = resolveOfficer(t.assigneeRaw, t.deptId);
+          const uid = res.user ? res.user.id : t.assigneeRaw;
+          if (uid !== ui.taskAssigneeFilter) return false;
+        }
+        if (ui.taskSearch.trim()) {
+          const q = ui.taskSearch.trim().toLowerCase();
+          const res = resolveOfficer(t.assigneeRaw, t.deptId);
+          const hay = (
+            (t.code || '') +
+            ' ' +
+            (t.title || '') +
+            ' ' +
+            (t.category || '') +
+            ' ' +
+            res.fullLabel +
+            ' ' +
+            (t.coordinators || '') +
+            ' ' +
+            (t.resultNote || '')
+          ).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      })
+      .sort(function (a, b) {
+        const aDone = a.status === 'Đã xử lý' ? 1 : 0;
+        const bDone = b.status === 'Đã xử lý' ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
+      });
+
+    const staffOptions = getScopedUsers()
+      .map(function (u) {
+        return (
+          '<option value="' +
+          esc(u.id) +
+          '"' +
+          (ui.taskAssigneeFilter === u.id ? ' selected' : '') +
+          '>Đ/c ' +
+          esc(u.fullName) +
+          ' (' +
+          esc(u.title) +
+          ')</option>'
+        );
+      })
+      .join('');
+
+    const catOptions = (SEED.LOAI_CONG_VIEC || [])
+      .map(function (c) {
+        return (
+          '<option value="' +
+          esc(c) +
+          '"' +
+          (ui.taskCategoryFilter === c ? ' selected' : '') +
+          '>' +
+          esc(c) +
+          '</option>'
+        );
+      })
+      .join('');
 
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Phân công & Điều hành công việc</h2>' +
-      '<p class="page-subtitle">Theo dõi tiến độ xử lý văn bản theo 3 bước và kiểm tra quân số trước khi giao việc gấp</p>' +
+      '<h2 class="page-title">Phân công & Theo dõi công việc của phòng</h2>' +
+      '<p class="page-subtitle">Đơn vị: <strong>' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      '</strong> • Giao việc, cập nhật tiến độ xử lý và kết xuất biểu tổng hợp Excel</p>' +
       '</div>' +
       '<div class="page-actions">' +
-      '<button type="button" class="my-task-toggle' +
-      (ui.onlyMyTasks ? ' active' : '') +
-      '" id="kanbanMyTaskBtn">★ Việc của tôi</button>' +
-      '<button type="button" class="btn btn-primary" id="kanbanAssignBtn">+ Giao việc / Văn bản mới</button>' +
+      '<label class="btn btn-secondary" style="cursor:pointer" title="Nhập danh sách công việc từ tệp Excel (.xlsx, .csv)">⬆ Nhập Excel<input type="file" id="inputImportTasksExcel" accept=".xlsx,.xls,.csv" class="hidden"></label>' +
+      '<button type="button" class="btn btn-secondary" id="btnExportTasksExcel">⬇ Xuất Excel công việc</button>' +
+      '<button type="button" class="btn btn-primary" id="btnOpenNewTask">+ Thêm công việc</button>' +
       '</div>' +
       '</div>';
 
-    html += '<div class="kanban-grid">';
-    cols.forEach(function (col) {
-      let colDocs = docs
-        .filter(function (d) { return d.status === col.status; })
-        .sort(function (a, b) {
-          return String(a.deadline || '').localeCompare(String(b.deadline || ''));
-        });
-      const totalInCol = colDocs.length;
-      if (col.status === 'Đã xử lý') {
-        colDocs = colDocs.slice(-10).reverse();
+    // Thanh chuyển đổi chế độ xem (Bảng danh sách vs Bảng tiến độ Kanban) + Việc của tôi
+    html +=
+      '<div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<div class="book-tabs">' +
+      '<button type="button" class="book-tab' +
+      (ui.taskViewMode === 'list' ? ' active' : '') +
+      '" data-task-view="list">📋 Bảng danh sách công việc (' +
+      filteredTasks.length +
+      ')</button>' +
+      '<button type="button" class="book-tab' +
+      (ui.taskViewMode === 'kanban' ? ' active' : '') +
+      '" data-task-view="kanban">📊 Bảng cột tiến độ (3 bước)</button>' +
+      '</div>' +
+      '<button type="button" class="my-task-toggle' +
+      (ui.onlyMyTasks ? ' active' : '') +
+      '" id="taskMyWorkToggle">★ Việc của tôi</button>' +
+      '</div>';
+
+    // 5 thẻ KPI công việc
+    const kpiItems = [
+      { key: 'all', cls: '', label: 'Tổng công việc', val: kpis.total, foot: 'Toàn bộ đầu việc của phòng' },
+      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Mới giao / chờ triển khai' },
+      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang thực hiện nhiệm vụ' },
+      { key: 'done', cls: 'kpi-done', label: 'Đã hoàn thành', val: kpis.done, foot: 'Đã kết thúc đúng yêu cầu' },
+      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: 'Cần đôn đốc hoàn thành gấp' }
+    ];
+    html +=
+      '<div class="kpi-grid-5">' +
+      kpiItems
+        .map(function (it) {
+          const isAct = ui.taskKpiFilter === it.key ? ' active-filter' : '';
+          return (
+            '<button type="button" class="kpi-card clickable ' +
+            it.cls +
+            isAct +
+            '" data-task-kpi="' +
+            it.key +
+            '">' +
+            '<div class="kpi-label"><span>' +
+            esc(it.label) +
+            '</span><span>→</span></div>' +
+            '<div class="kpi-value">' +
+            it.val +
+            '</div>' +
+            '<div class="kpi-foot">' +
+            esc(it.foot) +
+            '</div>' +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div>';
+
+    // Thanh lọc tìm kiếm công việc
+    const filterBarHtml =
+      '<div class="filter-toolbar">' +
+      '<div class="search-input-wrap">' +
+      '<span class="search-icon">🔍</span>' +
+      '<input type="text" id="taskSearchInput" class="form-control" placeholder="Tìm tên công việc, số văn bản, cán bộ thực hiện..." value="' +
+      esc(ui.taskSearch) +
+      '">' +
+      '</div>' +
+      '<select id="taskCategorySelect" class="form-control filter-select">' +
+      '<option value="all">Tất cả nhóm nghiệp vụ</option>' +
+      catOptions +
+      '</select>' +
+      '<select id="taskAssigneeSelect" class="form-control filter-select">' +
+      '<option value="all">Tất cả cán bộ chủ trì</option>' +
+      staffOptions +
+      '</select>' +
+      (ui.taskKpiFilter !== 'all' || ui.taskCategoryFilter !== 'all' || ui.taskAssigneeFilter !== 'all' || ui.taskSearch || ui.onlyMyTasks
+        ? '<button type="button" class="btn btn-sm btn-secondary" id="btnResetTaskFilters">Xóa lọc</button>'
+        : '') +
+      '</div>';
+
+    if (ui.taskViewMode === 'list') {
+      html +=
+        '<div class="panel">' +
+        filterBarHtml +
+        renderTaskTableAndCardsHtml(filteredTasks) +
+        '</div>';
+    } else {
+      html += '<div class="panel" style="margin-bottom:14px">' + filterBarHtml + '</div>';
+      html += renderTaskKanbanHtml(filteredTasks);
+    }
+
+    container.innerHTML = html;
+
+    // Gắn sự kiện
+    container.querySelectorAll('[data-task-view]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        ui.taskViewMode = btn.getAttribute('data-task-view');
+        renderTasksView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-task-kpi]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        const k = card.getAttribute('data-task-kpi');
+        ui.taskKpiFilter = ui.taskKpiFilter === k && k !== 'all' ? 'all' : k;
+        renderTasksView(container);
+      });
+    });
+
+    document.getElementById('taskMyWorkToggle').addEventListener('click', function () {
+      ui.onlyMyTasks = !ui.onlyMyTasks;
+      renderTasksView(container);
+    });
+
+    const sInput = document.getElementById('taskSearchInput');
+    sInput.addEventListener('input', function (e) {
+      ui.taskSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderTasksView(container);
+      const next = document.getElementById('taskSearchInput');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch (_) {}
       }
+    });
+
+    document.getElementById('taskCategorySelect').addEventListener('change', function (e) {
+      ui.taskCategoryFilter = e.target.value;
+      renderTasksView(container);
+    });
+
+    document.getElementById('taskAssigneeSelect').addEventListener('change', function (e) {
+      ui.taskAssigneeFilter = e.target.value;
+      renderTasksView(container);
+    });
+
+    const resetBtn = document.getElementById('btnResetTaskFilters');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        ui.taskKpiFilter = 'all';
+        ui.taskCategoryFilter = 'all';
+        ui.taskAssigneeFilter = 'all';
+        ui.taskSearch = '';
+        ui.onlyMyTasks = false;
+        renderTasksView(container);
+      });
+    }
+
+    document.getElementById('btnOpenNewTask').addEventListener('click', function () {
+      openTaskModal(null);
+    });
+
+    document.getElementById('btnExportTasksExcel').addEventListener('click', function () {
+      exportTasksToExcel(filteredTasks);
+    });
+
+    document.getElementById('inputImportTasksExcel').addEventListener('change', handleImportTasksExcel);
+
+    bindTaskRowEvents(container);
+  }
+
+  function renderTaskTableAndCardsHtml(tasks) {
+    if (!tasks || tasks.length === 0) {
+      return (
+        '<div style="padding:36px 20px;text-align:center;color:var(--text-muted)">' +
+        'Chưa có công việc nào khớp bộ lọc. Bấm <strong>"+ Thêm công việc"</strong> để giao nhiệm vụ mới cho phòng.' +
+        '</div>'
+      );
+    }
+
+    let rows = '';
+    let cards = '';
+
+    tasks.forEach(function (t, idx) {
+      const off = resolveOfficer(t.assigneeRaw, t.deptId);
+      const overdue = isTaskOverdue(t);
+      const canFullEdit = canManageDept(ui.currentUser, t.deptId);
+      const isMine = isTaskMine(t, ui.currentUser);
+      const canUpdate = canFullEdit || isMine;
+      const pct = Math.min(100, Math.max(0, Number(t.progress || (t.status === 'Đã xử lý' ? 100 : 0))));
+      const urgentHtml =
+        t.priority && t.priority !== 'Thường'
+          ? '<span class="badge-urgent">' + esc(t.priority) + '</span>'
+          : '';
+
+      let stBadge = '<span class="badge-status badge-todo">Chưa xử lý</span>';
+      if (t.status === 'Đang xử lý') stBadge = '<span class="badge-status badge-doing">Đang xử lý</span>';
+      else if (t.status === 'Đã xử lý') stBadge = '<span class="badge-status badge-done">Đã xử lý</span>';
+      if (overdue) stBadge += ' <span class="badge-status badge-overdue">Quá hạn</span>';
+
+      const nextBtn =
+        canUpdate && t.status !== 'Đã xử lý'
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-task-advance="' +
+            esc(t.id) +
+            '">→ ' +
+            (t.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Hoàn thành') +
+            '</button>'
+          : '';
+
+      const progressBarHtml =
+        '<div style="min-width:95px">' +
+        '<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;margin-bottom:3px">' +
+        '<span>' + pct + '%</span>' +
+        '</div>' +
+        '<div style="height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden">' +
+        '<div style="height:100%;width:' +
+        pct +
+        '%;background:' +
+        (pct >= 100 ? '#10b981' : overdue ? '#dc2626' : '#0b5d3b') +
+        '"></div>' +
+        '</div>' +
+        '</div>';
+
+      rows +=
+        '<tr>' +
+        '<td style="text-align:center;font-weight:700;color:var(--text-muted)">' +
+        (idx + 1) +
+        '</td>' +
+        '<td>' +
+        '<div style="font-weight:700;color:var(--text-main);margin-bottom:4px">' +
+        (t.code ? '<span class="doc-symbol" style="margin-right:6px">[' + esc(t.code) + ']</span>' : '') +
+        esc(t.title) +
+        urgentHtml +
+        '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-muted)">' +
+        '<span class="doc-type-tag">' +
+        esc(t.category || 'Công việc phòng') +
+        '</span>' +
+        (t.coordinators ? ' • Phối hợp: ' + esc(t.coordinators) : '') +
+        (t.resultNote ? ' • <em>' + esc(t.resultNote) + '</em>' : '') +
+        '</div>' +
+        '</td>' +
+        '<td>' +
+        '<span class="officer-display">' +
+        esc(off.nameWithPrefix) +
+        '</span>' +
+        '<span class="officer-title-sub">' +
+        esc(off.title) +
+        '</span>' +
+        '</td>' +
+        '<td style="white-space:nowrap">' +
+        '<div>Giao: ' +
+        formatDateVN(t.startDate) +
+        '</div>' +
+        '<div style="font-size:12px;color:' +
+        (overdue ? '#dc2626;font-weight:700' : 'var(--text-muted)') +
+        '">Hạn: ' +
+        formatDateVN(t.deadline) +
+        '</div>' +
+        '</td>' +
+        '<td>' +
+        progressBarHtml +
+        '<div style="margin-top:5px">' +
+        stBadge +
+        '</div>' +
+        '</td>' +
+        '<td>' +
+        '<div class="row-actions">' +
+        '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
+        esc(t.id) +
+        '">💬 Trao đổi</button>' +
+        nextBtn +
+        (canUpdate
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-task-edit="' +
+            esc(t.id) +
+            '">Sửa</button>'
+          : '') +
+        (canFullEdit
+          ? '<button type="button" class="btn btn-sm btn-danger" data-task-del="' +
+            esc(t.id) +
+            '">Xóa</button>'
+          : '') +
+        '</div>' +
+        '</td>' +
+        '</tr>';
+
+      const cardStateCls = overdue
+        ? 'is-overdue'
+        : t.status === 'Đang xử lý'
+        ? 'is-doing'
+        : t.status === 'Chưa xử lý'
+        ? 'is-todo'
+        : '';
+
+      cards +=
+        '<div class="doc-mobile-card ' +
+        cardStateCls +
+        '">' +
+        '<div class="doc-card-top">' +
+        '<div>' +
+        (t.code ? '<span class="doc-symbol">[' + esc(t.code) + ']</span> ' : '') +
+        '<span class="doc-type-tag">' +
+        esc(t.category || 'Công việc phòng') +
+        '</span>' +
+        urgentHtml +
+        '</div>' +
+        '<div>' +
+        stBadge +
+        '</div>' +
+        '</div>' +
+        '<div class="doc-card-summary">' +
+        esc(t.title) +
+        '</div>' +
+        '<div class="doc-card-meta">' +
+        '<div style="grid-column:span 2"><strong>Chủ trì:</strong> ' +
+        esc(off.fullLabel) +
+        '</div>' +
+        (t.coordinators ? '<div style="grid-column:span 2"><strong>Phối hợp:</strong> ' + esc(t.coordinators) + '</div>' : '') +
+        '<div><strong>Ngày giao:</strong> ' +
+        formatDateVN(t.startDate) +
+        '</div>' +
+        '<div style="color:' +
+        (overdue ? '#dc2626;font-weight:700' : 'inherit') +
+        '"><strong>Hạn:</strong> ' +
+        formatDateVN(t.deadline) +
+        '</div>' +
+        '<div style="grid-column:span 2"><strong>Tiến độ:</strong> ' +
+        pct +
+        '%' +
+        (t.resultNote ? ' — ' + esc(t.resultNote) : '') +
+        '</div>' +
+        '</div>' +
+        '<div class="doc-card-actions">' +
+        '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
+        esc(t.id) +
+        '">💬 Trao đổi</button>' +
+        '<div class="row-actions">' +
+        nextBtn +
+        (canUpdate
+          ? '<button type="button" class="btn btn-sm btn-secondary" data-task-edit="' +
+            esc(t.id) +
+            '">Sửa</button>'
+          : '') +
+        (canFullEdit
+          ? '<button type="button" class="btn btn-sm btn-danger" data-task-del="' +
+            esc(t.id) +
+            '">Xóa</button>'
+          : '') +
+        '</div>' +
+        '</div>' +
+        '</div>';
+    });
+
+    return (
+      '<div class="table-responsive desktop-table-only">' +
+      '<table class="data-table">' +
+      '<thead><tr>' +
+      '<th style="width:46px;text-align:center">STT</th>' +
+      '<th>Nội dung công việc & Kết quả</th>' +
+      '<th>Cán bộ chủ trì</th>' +
+      '<th>Thời hạn</th>' +
+      '<th>Tiến độ & Trạng thái</th>' +
+      '<th>Thao tác</th>' +
+      '</tr></thead>' +
+      '<tbody>' +
+      rows +
+      '</tbody></table></div>' +
+      '<div class="mobile-cards-list">' +
+      cards +
+      '</div>'
+    );
+  }
+
+  function renderTaskKanbanHtml(tasks) {
+    const cols = [
+      { status: 'Chưa xử lý', title: 'Chưa xử lý', badgeCls: 'badge-todo' },
+      { status: 'Đang xử lý', title: 'Đang xử lý', badgeCls: 'badge-doing' },
+      { status: 'Đã xử lý', title: 'Đã hoàn thành', badgeCls: 'badge-done' }
+    ];
+
+    let html = '<div class="kanban-grid">';
+    cols.forEach(function (col) {
+      const colTasks = tasks.filter(function (t) { return t.status === col.status; });
 
       html +=
         '<div class="kanban-col">' +
@@ -1746,20 +2223,21 @@
         '<span class="badge-status ' +
         col.badgeCls +
         '">' +
-        totalInCol +
+        colTasks.length +
         '</span>' +
         '</div>' +
         '<div class="kanban-cards">';
 
-      if (colDocs.length === 0) {
-        html += '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12.5px">Không có đầu việc nào</div>';
+      if (colTasks.length === 0) {
+        html += '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12.5px">Không có công việc nào</div>';
       } else {
-        colDocs.forEach(function (d) {
-          const off = resolveOfficer(d.drafterRaw, d.deptId);
-          const overdue = isDocOverdue(d);
-          const conflict = d.status !== 'Đã xử lý' && off.user
-            ? checkOfficerLeaveConflict(off.user.id, getTodayISO(), getTodayISO())
-            : null;
+        colTasks.forEach(function (t) {
+          const off = resolveOfficer(t.assigneeRaw, t.deptId);
+          const overdue = isTaskOverdue(t);
+          const conflict =
+            t.status !== 'Đã xử lý' && off.user
+              ? checkOfficerLeaveConflict(off.user.id, getTodayISO(), getTodayISO())
+              : null;
 
           html +=
             '<div class="kanban-item" style="' +
@@ -1767,14 +2245,14 @@
             '">' +
             '<div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:5px">' +
             '<span class="doc-symbol">' +
-            esc(d.symbol) +
+            esc(t.code || t.category || 'Công việc') +
             '</span>' +
             (overdue
               ? '<span class="badge-status badge-overdue">Quá hạn</span>'
-              : '<span class="doc-type-tag">' + esc(d.docType || SEED.classifyDocBySymbol(d.symbol)) + '</span>') +
+              : '<span class="doc-type-tag">' + (t.progress || 0) + '%</span>') +
             '</div>' +
             '<div style="font-weight:600;font-size:13px;margin-bottom:8px">' +
-            esc(d.summary) +
+            esc(t.title) +
             '</div>' +
             '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">' +
             '👤 <strong>' +
@@ -1792,22 +2270,20 @@
             '<span>Hạn: <strong style="color:' +
             (overdue ? '#dc2626' : 'var(--text-secondary)') +
             '">' +
-            formatDateVN(d.deadline) +
+            formatDateVN(t.deadline) +
             '</strong></span>' +
             '<div class="row-actions">' +
-            '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
-            esc(d.id) +
+            '<button type="button" class="btn btn-chat-tag" data-task-chat="' +
+            esc(t.id) +
             '">💬</button>' +
-            (d.status !== 'Đã xử lý' && (canManageDept(ui.currentUser, d.deptId) || isDocMine(d, ui.currentUser))
-              ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-advance="' +
-                esc(d.id) +
+            (t.status !== 'Đã xử lý' && (canManageDept(ui.currentUser, t.deptId) || isTaskMine(t, ui.currentUser))
+              ? '<button type="button" class="btn btn-sm btn-secondary" data-task-advance="' +
+                esc(t.id) +
                 '">Tiến độ →</button>'
               : '') +
-            (canManageDept(ui.currentUser, d.deptId)
-              ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
-                esc(d.id) +
-                '">Giao lại</button>'
-              : '') +
+            '<button type="button" class="btn btn-sm btn-secondary" data-task-edit="' +
+            esc(t.id) +
+            '">Sửa</button>' +
             '</div>' +
             '</div>' +
             '</div>';
@@ -1817,17 +2293,499 @@
       html += '</div></div>';
     });
     html += '</div>';
+    return html;
+  }
 
-    container.innerHTML = html;
+  function bindTaskRowEvents(rootEl) {
+    rootEl.querySelectorAll('[data-task-chat]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const taskId = btn.getAttribute('data-task-chat');
+        const task = (db.tasks || []).find(function (x) { return x.id === taskId; });
+        if (!task) return;
+        ui.chatRoomDeptId = task.deptId;
+        ui.chatAttachedDoc = {
+          id: task.id,
+          symbol: task.code || 'CÔNG VIỆC PHÒNG',
+          docType: task.category || 'Nhiệm vụ',
+          summary: task.title,
+          status: task.status
+        };
+        switchTab('chat');
+        setTimeout(function () {
+          const input = document.getElementById('chatMessageInput');
+          if (input) input.focus();
+        }, 80);
+      });
+    });
 
-    document.getElementById('kanbanMyTaskBtn').addEventListener('click', function () {
-      ui.onlyMyTasks = !ui.onlyMyTasks;
-      renderTasksView(container);
+    rootEl.querySelectorAll('[data-task-advance]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const taskId = btn.getAttribute('data-task-advance');
+        const task = (db.tasks || []).find(function (x) { return x.id === taskId; });
+        if (!task) return;
+        if (task.status === 'Chưa xử lý') {
+          task.status = 'Đang xử lý';
+          if ((task.progress || 0) < 50) task.progress = 50;
+        } else {
+          task.status = 'Đã xử lý';
+          task.progress = 100;
+        }
+        saveAndRender();
+        showToast('Đã cập nhật tiến độ công việc → ' + task.status + ' (' + task.progress + '%)');
+      });
     });
-    document.getElementById('kanbanAssignBtn').addEventListener('click', function () {
-      openDocModal(null);
+
+    rootEl.querySelectorAll('[data-task-edit]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const taskId = btn.getAttribute('data-task-edit');
+        const task = (db.tasks || []).find(function (x) { return x.id === taskId; });
+        if (task) openTaskModal(task);
+      });
     });
-    bindDocRowEvents(container);
+
+    rootEl.querySelectorAll('[data-task-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const taskId = btn.getAttribute('data-task-del');
+        const task = (db.tasks || []).find(function (x) { return x.id === taskId; });
+        if (!task) return;
+        if (!canManageDept(ui.currentUser, task.deptId)) {
+          showToast('Chỉ Lãnh đạo phòng / Admin mới có quyền xóa đầu việc.', 'error');
+          return;
+        }
+        if (window.confirm('Xác nhận xóa công việc: "' + task.title + '"?')) {
+          db.tasks = (db.tasks || []).filter(function (x) { return x.id !== taskId; });
+          saveAndRender();
+          showToast('Đã xóa công việc khỏi danh sách phòng.');
+        }
+      });
+    });
+  }
+
+  function openTaskModal(existingTask) {
+    const isEdit = !!existingTask;
+    const targetDeptId = existingTask
+      ? existingTask.deptId
+      : ui.scopeDeptId === 'ALL'
+      ? (ui.currentUser.deptId !== 'ALL' ? ui.currentUser.deptId : 'NV.IV')
+      : ui.scopeDeptId;
+
+    const canAssignAnyone = canManageDept(ui.currentUser, targetDeptId);
+    const deptUsers = db.users.filter(function (u) {
+      return u.deptId === targetDeptId && u.active !== false;
+    });
+
+    const curResolved = existingTask ? resolveOfficer(existingTask.assigneeRaw, targetDeptId) : null;
+    const selectedUserId =
+      curResolved && curResolved.user ? curResolved.user.id : ui.currentUser.id;
+
+    const staffSelectHtml = canAssignAnyone
+      ? '<select id="modalTaskAssignee" class="form-control">' +
+        deptUsers
+          .map(function (u) {
+            return (
+              '<option value="' +
+              esc(u.id) +
+              '"' +
+              (u.id === selectedUserId ? ' selected' : '') +
+              '>Đ/c ' +
+              esc(u.fullName) +
+              ' – ' +
+              esc(u.title) +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      : '<input type="text" class="form-control" disabled value="Đ/c ' +
+        esc(ui.currentUser.fullName) +
+        ' – ' +
+        esc(ui.currentUser.title) +
+        '"><input type="hidden" id="modalTaskAssignee" value="' +
+        esc(ui.currentUser.id) +
+        '">';
+
+    const categories = SEED.LOAI_CONG_VIEC || ['Đoàn thanh tra', 'Tham mưu văn bản', 'Giải quyết KNTC', 'Tổng hợp - Nội vụ phòng'];
+
+    const bodyHtml =
+      '<div id="modalTaskLeaveWarning" class="hidden"></div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Tên / Nội dung công việc của phòng *</label>' +
+      '<textarea id="modalTaskTitle" class="form-control" rows="3" placeholder="Nhập nội dung công việc cần triển khai...">' +
+      esc(existingTask ? existingTask.title : '') +
+      '</textarea>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Nhóm nghiệp vụ</label>' +
+      '<select id="modalTaskCategory" class="form-control">' +
+      categories
+        .map(function (c) {
+          const sel = existingTask && existingTask.category === c ? ' selected' : '';
+          return '<option value="' + esc(c) + '"' + sel + '>' + esc(c) + '</option>';
+        })
+        .join('') +
+      '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Số hiệu văn bản liên quan (nếu có)</label>' +
+      '<input type="text" id="modalTaskCode" class="form-control" value="' +
+      esc(existingTask ? existingTask.code || '' : '') +
+      '" placeholder="VD: 468/KL-TTr hoặc để trống">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Cán bộ chủ trì thực hiện</label>' +
+      staffSelectHtml +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Cán bộ phối hợp</label>' +
+      '<input type="text" id="modalTaskCoordinators" class="form-control" value="' +
+      esc(existingTask ? existingTask.coordinators || '' : '') +
+      '" placeholder="VD: Đ/c Thủy, Đ/c Duy">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Ngày giao việc</label>' +
+      '<input type="date" id="modalTaskStart" class="form-control" value="' +
+      esc(existingTask ? existingTask.startDate : getTodayISO()) +
+      '">' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Hạn hoàn thành *</label>' +
+      '<input type="date" id="modalTaskDeadline" class="form-control" value="' +
+      esc(existingTask ? existingTask.deadline : getTodayISO()) +
+      '">' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+      '<div class="form-group">' +
+      '<label class="form-label">Mức độ ưu tiên</label>' +
+      '<select id="modalTaskPriority" class="form-control">' +
+      ['Thường', 'Khẩn', 'Thượng khẩn', 'Hỏa tốc']
+        .map(function (p) {
+          const sel = existingTask && existingTask.priority === p ? ' selected' : '';
+          return '<option value="' + p + '"' + sel + '>' + p + '</option>';
+        })
+        .join('') +
+      '</select>' +
+      '</div>' +
+      '<div class="form-group">' +
+      '<label class="form-label">Trạng thái & Tiến độ (%)</label>' +
+      '<div style="display:flex;gap:8px">' +
+      '<select id="modalTaskStatus" class="form-control" style="flex:1">' +
+      ['Chưa xử lý', 'Đang xử lý', 'Đã xử lý']
+        .map(function (st) {
+          const sel = existingTask && existingTask.status === st ? ' selected' : '';
+          return '<option value="' + st + '"' + sel + '>' + st + '</option>';
+        })
+        .join('') +
+      '</select>' +
+      '<input type="number" id="modalTaskProgress" class="form-control" style="width:82px" min="0" max="100" step="5" value="' +
+      (existingTask ? Number(existingTask.progress || 0) : 0) +
+      '">' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="form-group" style="margin-bottom:0">' +
+      '<label class="form-label">Kết quả thực hiện / Ghi chú chỉ đạo</label>' +
+      '<input type="text" id="modalTaskNote" class="form-control" value="' +
+      esc(existingTask ? existingTask.resultNote || '' : '') +
+      '" placeholder="Ghi chú tiến độ, vướng mắc hoặc kết quả đạt được...">' +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-secondary" id="modalTaskCancel">Hủy</button>' +
+      '<button type="button" class="btn btn-primary" id="modalTaskSave">' +
+      (isEdit ? 'Lưu cập nhật' : 'Thêm công việc') +
+      '</button>';
+
+    openModal(isEdit ? 'Cập nhật tiến độ & nội dung công việc' : 'Thêm mới / Phân công công việc của phòng', bodyHtml, footerHtml);
+
+    const assigneeEl = document.getElementById('modalTaskAssignee');
+    const startEl = document.getElementById('modalTaskStart');
+    const deadlineEl = document.getElementById('modalTaskDeadline');
+    const statusEl = document.getElementById('modalTaskStatus');
+    const progressEl = document.getElementById('modalTaskProgress');
+    const warnEl = document.getElementById('modalTaskLeaveWarning');
+
+    statusEl.addEventListener('change', function () {
+      if (statusEl.value === 'Đã xử lý') progressEl.value = 100;
+      else if (statusEl.value === 'Chưa xử lý' && Number(progressEl.value) === 100) progressEl.value = 0;
+      else if (statusEl.value === 'Đang xử lý' && Number(progressEl.value) === 0) progressEl.value = 50;
+    });
+
+    function checkTaskLeaveWarn() {
+      const uid = assigneeEl.value;
+      const conflict = checkOfficerLeaveConflict(uid, startEl.value, deadlineEl.value);
+      if (conflict) {
+        const u = db.users.find(function (x) { return x.id === uid; });
+        const meta = getLeaveTypeMeta(conflict.leaveType);
+        warnEl.className = 'alert-box alert-warning';
+        warnEl.innerHTML =
+          '<div><strong>⚠️ Cảnh báo quân số:</strong> Đ/c <strong>' +
+          esc(u ? u.fullName : uid) +
+          '</strong> có lịch <strong>' +
+          esc(meta.label) +
+          ' (' +
+          esc(conflict.status) +
+          ')</strong> từ <strong>' +
+          formatDateVN(conflict.startDate) +
+          '</strong> đến <strong>' +
+          formatDateVN(conflict.endDate) +
+          '</strong>.</div>';
+      } else {
+        warnEl.className = 'hidden';
+        warnEl.innerHTML = '';
+      }
+    }
+
+    assigneeEl.addEventListener('change', checkTaskLeaveWarn);
+    startEl.addEventListener('change', checkTaskLeaveWarn);
+    deadlineEl.addEventListener('change', checkTaskLeaveWarn);
+    checkTaskLeaveWarn();
+
+    document.getElementById('modalTaskCancel').addEventListener('click', closeModal);
+    document.getElementById('modalTaskSave').addEventListener('click', function () {
+      const title = document.getElementById('modalTaskTitle').value.trim();
+      if (!title) {
+        showToast('Vui lòng nhập Tên / Nội dung công việc của phòng.', 'error');
+        return;
+      }
+
+      const chosenU = db.users.find(function (u) { return u.id === assigneeEl.value; });
+      const assigneeShort = chosenU
+        ? (chosenU.shortNames && chosenU.shortNames[0]) || chosenU.fullName
+        : assigneeEl.value;
+
+      let statusVal = statusEl.value;
+      let progVal = Math.min(100, Math.max(0, parseInt(progressEl.value, 10) || 0));
+      if (progVal === 100) statusVal = 'Đã xử lý';
+      else if (statusVal === 'Đã xử lý') progVal = 100;
+
+      const payload = {
+        id: existingTask ? existingTask.id : 'tsk_' + Date.now(),
+        deptId: targetDeptId,
+        code: document.getElementById('modalTaskCode').value.trim(),
+        title: title,
+        category: document.getElementById('modalTaskCategory').value,
+        assigneeRaw: assigneeShort,
+        coordinators: document.getElementById('modalTaskCoordinators').value.trim(),
+        startDate: startEl.value || getTodayISO(),
+        deadline: deadlineEl.value || getTodayISO(),
+        priority: document.getElementById('modalTaskPriority').value,
+        progress: progVal,
+        status: statusVal,
+        resultNote: document.getElementById('modalTaskNote').value.trim()
+      };
+
+      if (!Array.isArray(db.tasks)) db.tasks = [];
+      if (isEdit) {
+        db.tasks = db.tasks.map(function (t) { return t.id === existingTask.id ? payload : t; });
+      } else {
+        db.tasks.unshift(payload);
+      }
+
+      closeModal();
+      saveAndRender();
+      showToast(isEdit ? 'Đã cập nhật công việc thành công!' : 'Đã thêm công việc mới vào phòng!');
+    });
+  }
+
+  /**
+   * Xuất danh sách Công việc của phòng ra tệp Microsoft Excel (.xlsx chuẩn tiếng Việt)
+   */
+  function exportTasksToExcel(tasks) {
+    const deptLabel = getDeptName(ui.scopeDeptId);
+    const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
+
+    if (window.XLSX) {
+      const aoa = [
+        ['THANH TRA TỈNH CAO BẰNG'],
+        [deptLabel.toUpperCase()],
+        ['BẢNG TỔNG HỢP PHÂN CÔNG & THEO DÕI CÔNG VIỆC CỦA PHÒNG (Ngày xuất: ' + formatDateVN(getTodayISO()) + ')'],
+        [],
+        ['STT', 'Mã / Số VB', 'Nội dung công việc', 'Nhóm nghiệp vụ', 'Đơn vị', 'Cán bộ chủ trì', 'Chức danh', 'Cán bộ phối hợp', 'Ngày giao', 'Hạn hoàn thành', 'Mức độ', 'Tiến độ (%)', 'Trạng thái', 'Kết quả / Ghi chú']
+      ];
+
+      tasks.forEach(function (t, idx) {
+        const off = resolveOfficer(t.assigneeRaw, t.deptId);
+        aoa.push([
+          idx + 1,
+          t.code || '',
+          t.title || '',
+          t.category || '',
+          getDeptName(t.deptId),
+          off.nameWithPrefix,
+          off.title,
+          t.coordinators || '',
+          formatDateVN(t.startDate),
+          formatDateVN(t.deadline),
+          t.priority || 'Thường',
+          Number(t.progress || (t.status === 'Đã xử lý' ? 100 : 0)) + '%',
+          t.status || 'Chưa xử lý',
+          t.resultNote || ''
+        ]);
+      });
+
+      const ws = window.XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [
+        { wch: 6 }, { wch: 15 }, { wch: 50 }, { wch: 22 }, { wch: 20 },
+        { wch: 24 }, { wch: 20 }, { wch: 26 }, { wch: 13 }, { wch: 14 },
+        { wch: 12 }, { wch: 12 }, { wch: 15 }, { wch: 34 }
+      ];
+      const wb = window.XLSX.utils.book_new();
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Cong_Viec_Phong');
+      window.XLSX.writeFile(wb, 'Cong_Viec_' + fileTag + '_' + getTodayISO() + '.xlsx');
+      showToast('Đã xuất tệp Excel (.xlsx) gồm ' + tasks.length + ' công việc của ' + deptLabel + '!');
+      return;
+    }
+
+    // Fallback CSV UTF-8 BOM mở trực tiếp trên Excel khi không có mạng CDN
+    const headers = ['STT', 'Mã/Số VB', 'Nội dung công việc', 'Nhóm nghiệp vụ', 'Cán bộ chủ trì', 'Chức danh', 'Cán bộ phối hợp', 'Ngày giao', 'Hạn hoàn thành', 'Mức độ', 'Tiến độ (%)', 'Trạng thái', 'Ghi chú'];
+    const rows = tasks.map(function (t, idx) {
+      const off = resolveOfficer(t.assigneeRaw, t.deptId);
+      const cols = [
+        idx + 1,
+        t.code || '',
+        t.title || '',
+        t.category || '',
+        off.nameWithPrefix,
+        off.title,
+        t.coordinators || '',
+        t.startDate || '',
+        t.deadline || '',
+        t.priority || 'Thường',
+        (t.progress || 0) + '%',
+        t.status || '',
+        t.resultNote || ''
+      ];
+      return cols.map(function (c) { return '"' + String(c || '').replace(/"/g, '""') + '"'; }).join(',');
+    });
+    const csvContent = '\uFEFF' + headers.join(',') + '\n' + rows.join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Cong_Viec_' + fileTag + '_' + getTodayISO() + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Đã xuất tệp Excel CSV gồm ' + tasks.length + ' công việc!');
+  }
+
+  /**
+   * Nhập bổ sung danh sách Công việc của phòng từ tệp Excel (.xlsx / .xls / .csv)
+   */
+  function handleImportTasksExcel(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (!window.XLSX) {
+      showToast('Cần kết nối mạng lần đầu để nạp thư viện đọc tệp Excel (.xlsx).', 'warn');
+      return;
+    }
+
+    const targetDeptId = ui.scopeDeptId === 'ALL'
+      ? (ui.currentUser.deptId !== 'ALL' ? ui.currentUser.deptId : 'NV.IV')
+      : ui.scopeDeptId;
+
+    const reader = new FileReader();
+    reader.onload = function (ev) {
+      try {
+        const data = new Uint8Array(ev.target.result);
+        const wb = window.XLSX.read(data, { type: 'array' });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const rows = window.XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+
+        // Tìm dòng tiêu đề có chứa cột "Nội dung công việc" hoặc "Tên công việc"
+        let headerRowIdx = -1;
+        for (let i = 0; i < Math.min(rows.length, 12); i++) {
+          const joined = rows[i].join(' ').toLowerCase();
+          if (joined.indexOf('nội dung') !== -1 || joined.indexOf('công việc') !== -1) {
+            headerRowIdx = i;
+            break;
+          }
+        }
+        if (headerRowIdx === -1) headerRowIdx = 0;
+
+        const headers = rows[headerRowIdx].map(function (h) { return String(h || '').trim().toLowerCase(); });
+        function findCol(keywords) {
+          for (let c = 0; c < headers.length; c++) {
+            for (let k = 0; k < keywords.length; k++) {
+              if (headers[c].indexOf(keywords[k]) !== -1) return c;
+            }
+          }
+          return -1;
+        }
+
+        const colCode = findCol(['mã', 'số vb', 'ký hiệu']);
+        const colTitle = findCol(['nội dung', 'tên công việc', 'công việc', 'trích yếu']);
+        const colCat = findCol(['nhóm', 'phân loại', 'lĩnh vực']);
+        const colAssignee = findCol(['chủ trì', 'thực hiện', 'tham mưu', 'cán bộ']);
+        const colCoord = findCol(['phối hợp']);
+        const colStart = findCol(['ngày giao', 'bắt đầu']);
+        const colDeadline = findCol(['hạn', 'hoàn thành']);
+        const colStatus = findCol(['trạng thái']);
+        const colNote = findCol(['ghi chú', 'kết quả']);
+
+        function parseVNDate(val) {
+          if (!val) return getTodayISO();
+          const s = String(val).trim();
+          const mVN = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+          if (mVN) return mVN[3] + '-' + mVN[2].padStart(2, '0') + '-' + mVN[1].padStart(2, '0');
+          if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+          return getTodayISO();
+        }
+
+        let addedCount = 0;
+        if (!Array.isArray(db.tasks)) db.tasks = [];
+
+        for (let r = headerRowIdx + 1; r < rows.length; r++) {
+          const row = rows[r];
+          const titleVal = String(colTitle !== -1 ? row[colTitle] : row[1] || row[0] || '').trim();
+          if (!titleVal || titleVal.toLowerCase() === 'nội dung công việc') continue;
+
+          const rawAssignee = colAssignee !== -1 ? String(row[colAssignee] || '').replace(/^Đ\/c\s+/i, '').trim() : ui.currentUser.fullName;
+          const rawStatus = colStatus !== -1 ? String(row[colStatus] || '').trim() : 'Chưa xử lý';
+          const normStatus =
+            rawStatus.indexOf('Đã') !== -1 || rawStatus.toLowerCase().indexOf('hoàn thành') !== -1
+              ? 'Đã xử lý'
+              : rawStatus.indexOf('Đang') !== -1
+              ? 'Đang xử lý'
+              : 'Chưa xử lý';
+
+          db.tasks.unshift({
+            id: 'tsk_imp_' + Date.now() + '_' + r,
+            deptId: targetDeptId,
+            code: colCode !== -1 ? String(row[colCode] || '').trim() : '',
+            title: titleVal,
+            category: colCat !== -1 && row[colCat] ? String(row[colCat]).trim() : 'Tổng hợp - Nội vụ phòng',
+            assigneeRaw: rawAssignee || ui.currentUser.fullName,
+            coordinators: colCoord !== -1 ? String(row[colCoord] || '').trim() : '',
+            startDate: colStart !== -1 ? parseVNDate(row[colStart]) : getTodayISO(),
+            deadline: colDeadline !== -1 ? parseVNDate(row[colDeadline]) : getTodayISO(),
+            priority: 'Thường',
+            progress: normStatus === 'Đã xử lý' ? 100 : normStatus === 'Đang xử lý' ? 50 : 0,
+            status: normStatus,
+            resultNote: colNote !== -1 ? String(row[colNote] || '').trim() : ''
+          });
+          addedCount++;
+        }
+
+        e.target.value = '';
+        if (addedCount > 0) {
+          saveAndRender();
+          showToast('Đã nhập thành công ' + addedCount + ' công việc từ tệp Excel vào ' + getDeptName(targetDeptId) + '!');
+        } else {
+          showToast('Không tìm thấy dòng công việc hợp lệ trong tệp Excel.', 'warn');
+        }
+      } catch (err) {
+        showToast('Không thể đọc tệp Excel: ' + err.message, 'error');
+      }
+    };
+    reader.readAsArrayBuffer(file);
   }
 
   /* ========================================================================
@@ -3169,44 +4127,176 @@
   }
 
   /* ========================================================================
-     7. CẤU HÌNH CLOUD (FIREBASE) & HƯỚNG DẪN GITHUB PAGES
+     7. LƯU TRỮ FIREBASE ĐỊNH SẴN & SAO LƯU DỮ LIỆU HỆ THỐNG
      ======================================================================== */
+
+  function exportFullBackupExcel() {
+    if (!window.XLSX) {
+      exportTasksToExcel(getScopedTasks());
+      return;
+    }
+    const wb = window.XLSX.utils.book_new();
+    const deptLabel = getDeptName(ui.scopeDeptId);
+    const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
+
+    // Sheet 1: Công việc của phòng
+    const taskRows = [
+      ['THANH TRA TỈNH CAO BẰNG — ' + deptLabel.toUpperCase()],
+      ['DANH SÁCH CÔNG VIỆC CỦA PHÒNG'],
+      [],
+      ['STT', 'Mã / Số VB', 'Nội dung công việc', 'Nhóm nghiệp vụ', 'Đơn vị', 'Cán bộ chủ trì', 'Chức danh', 'Phối hợp', 'Ngày giao', 'Hạn hoàn thành', 'Tiến độ (%)', 'Trạng thái', 'Ghi chú']
+    ];
+    getScopedTasks().forEach(function (t, i) {
+      const off = resolveOfficer(t.assigneeRaw, t.deptId);
+      taskRows.push([
+        i + 1, t.code || '', t.title || '', t.category || '', getDeptName(t.deptId),
+        off.nameWithPrefix, off.title, t.coordinators || '', formatDateVN(t.startDate),
+        formatDateVN(t.deadline), (t.progress || 0) + '%', t.status || '', t.resultNote || ''
+      ]);
+    });
+    const wsTasks = window.XLSX.utils.aoa_to_sheet(taskRows);
+    wsTasks['!cols'] = [{ wch: 6 }, { wch: 15 }, { wch: 48 }, { wch: 22 }, { wch: 20 }, { wch: 24 }, { wch: 18 }, { wch: 24 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 15 }, { wch: 30 }];
+    window.XLSX.utils.book_append_sheet(wb, wsTasks, 'Cong_Viec');
+
+    // Sheet 2: Sổ văn bản
+    const docRows = [
+      ['THANH TRA TỈNH CAO BẰNG — ' + deptLabel.toUpperCase()],
+      ['SỔ VĂN BẢN THAM MƯU & VĂN BẢN ĐI'],
+      [],
+      ['STT', 'Số / Ký hiệu', 'Loại văn bản', 'Sổ', 'Đơn vị', 'Ngày ban hành', 'Hạn xử lý', 'Trích yếu', 'Nơi nhận', 'Người tham mưu', 'Chức danh', 'Trạng thái']
+    ];
+    getScopedDocs().forEach(function (d, i) {
+      const off = resolveOfficer(d.drafterRaw, d.deptId);
+      docRows.push([
+        i + 1, d.symbol || '', d.docType || SEED.classifyDocBySymbol(d.symbol),
+        d.book === 'tham_muu' ? 'Tham mưu' : 'Văn bản đi', getDeptName(d.deptId),
+        formatDateVN(d.issueDate), formatDateVN(d.deadline), d.summary || '',
+        d.recipient || '', off.nameWithPrefix, off.title, d.status || ''
+      ]);
+    });
+    const wsDocs = window.XLSX.utils.aoa_to_sheet(docRows);
+    wsDocs['!cols'] = [{ wch: 6 }, { wch: 16 }, { wch: 15 }, { wch: 14 }, { wch: 20 }, { wch: 13 }, { wch: 13 }, { wch: 48 }, { wch: 24 }, { wch: 24 }, { wch: 18 }, { wch: 15 }];
+    window.XLSX.utils.book_append_sheet(wb, wsDocs, 'So_Van_Ban');
+
+    // Sheet 3: Lịch nghỉ phép
+    const leaveRows = [
+      ['THANH TRA TỈNH CAO BẰNG — ' + deptLabel.toUpperCase()],
+      ['DANH SÁCH NGHỈ PHÉP & CÔNG TÁC'],
+      [],
+      ['STT', 'Cán bộ', 'Chức danh', 'Đơn vị', 'Loại nghỉ', 'Từ ngày', 'Đến ngày', 'Số ngày', 'Lý do', 'Trạng thái', 'Người duyệt']
+    ];
+    getScopedLeaves().forEach(function (lv, i) {
+      const u = db.users.find(function (x) { return x.id === lv.userId; });
+      const meta = getLeaveTypeMeta(lv.leaveType);
+      leaveRows.push([
+        i + 1, u ? 'Đ/c ' + u.fullName : lv.userId, u ? u.title : '', getDeptName(lv.deptId),
+        meta.label, formatDateVN(lv.startDate), formatDateVN(lv.endDate), lv.days,
+        lv.reason || '', lv.status || '', lv.approvedBy || ''
+      ]);
+    });
+    const wsLeaves = window.XLSX.utils.aoa_to_sheet(leaveRows);
+    window.XLSX.utils.book_append_sheet(wb, wsLeaves, 'Nghi_Phep');
+
+    window.XLSX.writeFile(wb, 'Sao_Luu_Tong_Hop_' + fileTag + '_' + getTodayISO() + '.xlsx');
+    showToast('Đã xuất tệp Excel sao lưu tổng hợp (Công việc, Văn bản, Nghỉ phép)!');
+  }
 
   function renderCloudConfigView(container) {
     const savedMeta = SYNC.getSavedFirebaseMeta();
     const isOnline = ui.syncInfo.status === 'online';
     const canConfig = isAdmin(ui.currentUser) || canManageDept(ui.currentUser, ui.currentUser.deptId);
+    const defaultTemplate = SYNC.getPreconfiguredTemplate ? SYNC.getPreconfiguredTemplate() : {};
+    const configToDisplay = savedMeta && savedMeta.config ? savedMeta.config : defaultTemplate;
+    const prettyConfig = JSON.stringify(configToDisplay, null, 2);
+    const snapshots = SYNC.getSnapshots ? SYNC.getSnapshots() : [];
 
-    const prettySaved = savedMeta && savedMeta.config
-      ? JSON.stringify(savedMeta.config, null, 2)
-      : '';
+    const snapshotsHtml =
+      snapshots.length === 0
+        ? '<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:12.5px;background:var(--bg-subtle);border-radius:8px;border:1px dashed var(--border-strong)">Chưa có điểm sao lưu nhanh nào. Bấm <strong>"Tạo điểm sao lưu ngay"</strong> để lưu mốc dữ liệu an toàn.</div>'
+        : '<div style="display:flex;flex-direction:column;gap:8px">' +
+          snapshots
+            .map(function (s) {
+              return (
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:8px;flex-wrap:wrap">' +
+                '<div>' +
+                '<div style="font-weight:700;font-size:13px;color:var(--text-main)">' +
+                esc(s.label) +
+                ' <span style="font-weight:500;color:var(--text-muted)">(' +
+                esc(s.createdAt) +
+                ')</span></div>' +
+                '<div style="font-size:11.5px;color:var(--text-muted)">' +
+                (s.counts ? s.counts.tasks + ' công việc • ' + s.counts.docs + ' văn bản • ' + s.counts.leaves + ' đơn phép • ' + s.counts.users + ' nhân sự' : '') +
+                '</div>' +
+                '</div>' +
+                '<div class="row-actions">' +
+                (canConfig
+                  ? '<button type="button" class="btn btn-sm btn-secondary" data-restore-snap="' +
+                    esc(s.id) +
+                    '">Khôi phục</button>' +
+                    '<button type="button" class="btn btn-sm btn-danger" data-del-snap="' +
+                    esc(s.id) +
+                    '">Xóa</button>'
+                  : '') +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>';
 
     const html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Cấu hình Cloud (Firebase) & Triển khai GitHub Pages</h2>' +
-      '<p class="page-subtitle">Đồng bộ dữ liệu thời gian thực trên mọi điện thoại và máy tính khi triển khai lên GitHub Pages</p>' +
+      '<h2 class="page-title">Lưu trữ Firebase & Sao lưu dữ liệu</h2>' +
+      '<p class="page-subtitle">Quản lý lưu trữ đám mây thời gian thực và sao lưu an toàn dữ liệu của <strong>' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      '</strong></p>' +
       '</div>' +
       '</div>' +
       '<div class="alert-box ' +
       (isOnline ? 'alert-success' : 'alert-info') +
       '">' +
-      '<div><strong>Trạng thái kết nối hiện tại:</strong> ' +
-      esc(ui.syncInfo.detail || 'Offline (LocalStorage)') +
-      '</div>' +
+      '<div><strong>Trạng thái lưu trữ hiện tại:</strong> ' +
+      esc(ui.syncInfo.detail || 'Đang lưu trữ tự động trên thiết bị') +
+      ' — Mọi thao tác thêm/sửa văn bản, công việc và lịch nghỉ phép đều được ghi nhận tức thời.</div>' +
       '</div>' +
       '<div class="form-grid-2">' +
+      // CỘT 1: SAO LƯU DỮ LIỆU
       '<div class="panel">' +
-      '<div class="panel-header"><h3 class="panel-title">1. Kết nối Firebase Realtime Database / Firestore</h3></div>' +
+      '<div class="panel-header"><h3 class="panel-title">1. Sao lưu & Khôi phục dữ liệu an toàn</h3></div>' +
       '<div class="panel-body">' +
+      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Kết xuất định kỳ toàn bộ dữ liệu công việc, sổ văn bản, lịch nghỉ phép ra tệp <strong>Excel (.xlsx)</strong> hoặc tệp dự phòng hệ thống <strong>(.json)</strong> để lưu trữ lâu dài.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">' +
+      '<button type="button" class="btn btn-primary" id="btnExportAllExcel">⬇ Sao lưu ra Excel (.XLSX)</button>' +
+      '<button type="button" class="btn btn-secondary" id="btnBackupJson">⬇ Tải tệp sao lưu (.JSON)</button>' +
+      (canConfig
+        ? '<label class="btn btn-secondary" style="cursor:pointer">⬆ Khôi phục từ tệp JSON<input type="file" id="inputRestoreJson" accept=".json" class="hidden"></label>'
+        : '') +
+      '</div>' +
+      '<div style="border-top:1px solid var(--border-color);padding-top:14px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+      '<strong style="font-size:13px">Điểm sao lưu nhanh trên hệ thống (' +
+      snapshots.length +
+      ')</strong>' +
+      '<button type="button" class="btn btn-sm btn-gold" id="btnCreateSnapshot">+ Tạo điểm sao lưu ngay</button>' +
+      '</div>' +
+      snapshotsHtml +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      // CỘT 2: CẤU HÌNH ĐỒNG BỘ FIREBASE ĐỊNH SẴN
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">2. Kết nối đồng bộ Firebase thời gian thực</h3></div>' +
+      '<div class="panel-body">' +
+      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Hệ thống đã tích hợp sẵn cấu trúc cơ sở dữ liệu <strong>Firebase Realtime Database / Firestore</strong> để đồng bộ dữ liệu tức thời giữa máy tính và điện thoại của cán bộ trong đơn vị.</p>' +
       '<div class="form-group">' +
-      '<label class="form-label">Chế độ cơ sở dữ liệu Firebase</label>' +
+      '<label class="form-label">Phương thức lưu trữ Firebase</label>' +
       '<select id="fbModeSelect" class="form-control"' +
       (!canConfig ? ' disabled' : '') +
       '>' +
       '<option value="auto"' +
       (!savedMeta || savedMeta.mode === 'auto' ? ' selected' : '') +
-      '>Tự động nhận diện (Ưu tiên Realtime DB nếu có databaseURL)</option>' +
+      '>Tự động nhận diện (Realtime Database / Firestore)</option>' +
       '<option value="rtdb"' +
       (savedMeta && savedMeta.mode === 'rtdb' ? ' selected' : '') +
       '>Firebase Realtime Database</option>' +
@@ -3216,48 +4306,60 @@
       '</select>' +
       '</div>' +
       '<div class="form-group">' +
-      '<label class="form-label">Dán trực tiếp <code>firebaseConfig</code> (chấp nhận cả JSON hoặc đoạn mã JS)</label>' +
+      '<label class="form-label">Thông số máy chủ Firebase (<code>firebaseConfig</code>)</label>' +
       '<textarea id="fbConfigTextarea" class="form-control" rows="8" style="font-family:monospace;font-size:12px" ' +
       (!canConfig ? 'disabled ' : '') +
-      'placeholder=\'const firebaseConfig = {\n  apiKey: "AIzaSy...",\n  authDomain: "ttcb-nv4.firebaseapp.com",\n  databaseURL: "https://ttcb-nv4-default-rtdb.asia-southeast1.firebasedatabase.app",\n  projectId: "ttcb-nv4",\n  appId: "1:123456:web:abcdef"\n};\'>' +
-      esc(prettySaved) +
+      '>' +
+      esc(prettyConfig) +
       '</textarea>' +
       '</div>' +
       (canConfig
         ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-          '<button type="button" class="btn btn-primary" id="btnConnectFb">Lưu & Kết nối Realtime</button>' +
-          '<button type="button" class="btn btn-secondary" id="btnPushCloudNow">Đẩy dữ liệu lên Cloud</button>' +
-          (savedMeta
-            ? '<button type="button" class="btn btn-danger" id="btnDisconnectFb">Ngắt kết nối (Về Offline)</button>'
+          '<button type="button" class="btn btn-primary" id="btnConnectFb">Lưu & Kết nối Firebase</button>' +
+          '<button type="button" class="btn btn-secondary" id="btnPushCloudNow">Đồng bộ dữ liệu ngay</button>' +
+          (isOnline
+            ? '<button type="button" class="btn btn-danger" id="btnDisconnectFb">Tạm ngắt đồng bộ</button>'
             : '') +
           '</div>'
-        : '<div style="font-size:12.5px;color:var(--text-muted)">Chỉ tài khoản Admin / Lãnh đạo phòng mới được phép thay đổi cấu hình Cloud.</div>') +
-      '</div>' +
-      '</div>' +
-      '<div class="panel">' +
-      '<div class="panel-header"><h3 class="panel-title">2. Sao lưu Dữ liệu & Triển khai GitHub Pages</h3></div>' +
-      '<div class="panel-body">' +
-      '<p style="margin-top:0;font-size:13px;color:var(--text-secondary)">Khi chưa nhập cấu hình Firebase, toàn bộ dữ liệu thực tế năm 2026 của <strong>Phòng Nghiệp vụ IV</strong> vẫn vận hành mượt mà qua <code>localStorage</code>.</p>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">' +
-      '<button type="button" class="btn btn-secondary" id="btnBackupJson">⬇ Tải bản sao lưu (.JSON)</button>' +
-      '<label class="btn btn-secondary" style="cursor:pointer">⬆ Khôi phục từ tệp JSON<input type="file" id="inputRestoreJson" accept=".json" class="hidden"></label>' +
-      (isAdmin(ui.currentUser)
-        ? '<button type="button" class="btn btn-danger" id="btnResetFactory">Khôi phục dữ liệu mẫu 2026</button>'
-        : '') +
-      '</div>' +
-      '<div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.6">' +
-      '<strong>Hướng dẫn triển khai GitHub Pages trong 2 phút:</strong>' +
-      '<ol style="margin:6px 0 0;padding-left:18px">' +
-      '<li>Tạo Repository mới trên GitHub (VD: <code>thanhtra-caobang-nv4</code>) và tải toàn bộ thư mục này lên (có sẵn <code>index.html</code> và <code>.nojekyll</code>).</li>' +
-      '<li>Vào <strong>Settings → Pages → Source: Deploy from a branch (main / root)</strong> → Bấm Save.</li>' +
-      '<li>Mở đường dẫn <code>https://&lt;tài-khoản&gt;.github.io/thanhtra-caobang-nv4/</code> trên điện thoại hoặc máy tính, đăng nhập Admin và dán <code>firebaseConfig</code> để kích hoạt đồng bộ đa thiết bị!</li>' +
-      '</ol>' +
-      '</div>' +
+        : '<div style="font-size:12.5px;color:var(--text-muted)">Liên hệ Quản trị viên hoặc Trưởng phòng khi cần cập nhật thông số máy chủ Firebase.</div>') +
       '</div>' +
       '</div>' +
       '</div>';
 
     container.innerHTML = html;
+
+    document.getElementById('btnExportAllExcel').addEventListener('click', exportFullBackupExcel);
+
+    document.getElementById('btnCreateSnapshot').addEventListener('click', function () {
+      const label = 'Sao lưu ' + getDeptName(ui.scopeDeptId);
+      const res = SYNC.createSnapshot(label, db);
+      if (res.ok) {
+        showToast('Đã tạo điểm sao lưu dữ liệu thành công!');
+        renderCloudConfigView(container);
+      } else {
+        showToast('Không thể tạo điểm sao lưu: ' + res.message, 'error');
+      }
+    });
+
+    container.querySelectorAll('[data-restore-snap]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const snapId = btn.getAttribute('data-restore-snap');
+        const found = (SYNC.getSnapshots() || []).find(function (s) { return s.id === snapId; });
+        if (!found || !found.data) return;
+        if (window.confirm('Khôi phục toàn bộ dữ liệu hệ thống về mốc "' + found.createdAt + '"?')) {
+          db = JSON.parse(JSON.stringify(found.data));
+          saveAndRender();
+          showToast('Đã khôi phục dữ liệu về mốc ' + found.createdAt + '!');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-del-snap]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        SYNC.deleteSnapshot(btn.getAttribute('data-del-snap'));
+        renderCloudConfigView(container);
+      });
+    });
 
     const btnConnect = document.getElementById('btnConnectFb');
     if (btnConnect) {
@@ -3265,8 +4367,8 @@
         const raw = document.getElementById('fbConfigTextarea').value;
         const mode = document.getElementById('fbModeSelect').value;
         const parsed = SYNC.parseFirebaseConfigInput(raw);
-        if (!parsed) {
-          showToast('Không nhận diện được firebaseConfig hợp lệ. Vui lòng kiểm tra lại!', 'error');
+        if (!parsed || !parsed.apiKey) {
+          showToast('Vui lòng điền khóa apiKey hợp lệ trong cấu hình Firebase để kích hoạt máy chủ Cloud!', 'warn');
           return;
         }
         SYNC.saveFirebaseMeta({ enabled: true, mode: mode, config: parsed });
@@ -3280,11 +4382,12 @@
     if (btnPush) {
       btnPush.addEventListener('click', function () {
         if (SYNC.getActiveEngine() === 'offline') {
-          showToast('Hiện đang ở chế độ Offline. Hãy lưu & kết nối Firebase trước.', 'warn');
+          SYNC.persistState(db);
+          showToast('Đã lưu dữ liệu an toàn trên thiết bị. Nhập apiKey Firebase nếu cần đồng bộ lên Cloud.', 'success');
           return;
         }
         SYNC.pushToCloud(db).then(function (ok) {
-          showToast(ok ? 'Đã đồng bộ toàn bộ dữ liệu hiện tại lên Firebase Cloud!' : 'Lỗi đẩy dữ liệu lên Cloud.', ok ? 'success' : 'error');
+          showToast(ok ? 'Đã đồng bộ toàn bộ dữ liệu lên máy chủ Firebase!' : 'Lỗi đồng bộ dữ liệu Firebase.', ok ? 'success' : 'error');
         });
       });
     }
@@ -3294,58 +4397,48 @@
       btnDisc.addEventListener('click', function () {
         SYNC.disconnectFirebase();
         SYNC.saveFirebaseMeta(null);
-        showToast('Đã ngắt kết nối Firebase và chuyển về chế độ Offline.');
+        showToast('Đã tạm ngắt đồng bộ máy chủ, dữ liệu tiếp tục lưu tự động trên máy.');
         renderCloudConfigView(container);
       });
     }
 
     document.getElementById('btnBackupJson').addEventListener('click', function () {
+      const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
       const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Backup_ThanhTraCaoBang_NV4_' + getTodayISO() + '.json';
+      a.download = 'Sao_Luu_ThanhTraCaoBang_' + fileTag + '_' + getTodayISO() + '.json';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      showToast('Đã tải tệp sao lưu JSON thành công.');
+      showToast('Đã tải tệp sao lưu dữ liệu (.JSON) thành công.');
     });
 
-    document.getElementById('inputRestoreJson').addEventListener('change', function (e) {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = function (ev) {
-        try {
-          const imported = JSON.parse(ev.target.result);
-          if (!Array.isArray(imported.documents) || !Array.isArray(imported.users)) {
-            throw new Error('Định dạng tệp không đúng chuẩn.');
+    const restoreInput = document.getElementById('inputRestoreJson');
+    if (restoreInput) {
+      restoreInput.addEventListener('change', function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function (ev) {
+          try {
+            const imported = JSON.parse(ev.target.result);
+            if (!Array.isArray(imported.documents) || !Array.isArray(imported.users)) {
+              throw new Error('Định dạng tệp sao lưu không hợp lệ.');
+            }
+            if (!Array.isArray(imported.tasks)) {
+              imported.tasks = SEED.INITIAL_TASKS || [];
+            }
+            db = imported;
+            saveAndRender();
+            showToast('Đã khôi phục dữ liệu hệ thống từ tệp sao lưu thành công!');
+          } catch (err) {
+            showToast('Không thể đọc tệp sao lưu: ' + err.message, 'error');
           }
-          db = imported;
-          saveAndRender();
-          showToast('Đã khôi phục dữ liệu từ bản sao lưu JSON!');
-        } catch (err) {
-          showToast('Không thể đọc tệp JSON: ' + err.message, 'error');
-        }
-      };
-      reader.readAsText(file);
-    });
-
-    const btnReset = document.getElementById('btnResetFactory');
-    if (btnReset) {
-      btnReset.addEventListener('click', function () {
-        if (window.confirm('Khôi phục lại dữ liệu mẫu năm 2026 ban đầu của Phòng Nghiệp vụ IV?')) {
-          db = {
-            departments: JSON.parse(JSON.stringify(SEED.INITIAL_DEPARTMENTS)),
-            users: JSON.parse(JSON.stringify(SEED.INITIAL_USERS)),
-            documents: JSON.parse(JSON.stringify(SEED.INITIAL_DOCUMENTS)),
-            leaves: JSON.parse(JSON.stringify(SEED.INITIAL_LEAVES)),
-            messages: JSON.parse(JSON.stringify(SEED.INITIAL_MESSAGES))
-          };
-          saveAndRender();
-          showToast('Đã khôi phục dữ liệu gốc năm 2026 thành công!');
-        }
+        };
+        reader.readAsText(file);
       });
     }
   }
@@ -3356,8 +4449,8 @@
 
   function renderMobileProfileHub(container) {
     const u = ui.currentUser;
-    const myDocs = db.documents.filter(function (d) { return isDocMine(d, u); });
-    const myActiveDocs = myDocs.filter(function (d) { return d.status !== 'Đã xử lý'; });
+    const myTasks = (db.tasks || []).filter(function (t) { return isTaskMine(t, u) && t.status !== 'Đã xử lý'; });
+    const myDocs = db.documents.filter(function (d) { return isDocMine(d, u) && d.status !== 'Đã xử lý'; });
     const remLeave = calcRemainingAnnualLeave(u);
 
     const html =
@@ -3375,23 +4468,27 @@
       ' • ' +
       esc(getDeptName(u.deptId)) +
       '</div>' +
-      '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Việc đang xử lý: <strong>' +
-      myActiveDocs.length +
-      '</strong> • Quỹ phép năm còn: <strong>' +
+      '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Công việc đang xử lý: <strong>' +
+      myTasks.length +
+      '</strong> • Văn bản: <strong>' +
+      myDocs.length +
+      '</strong> • Phép còn: <strong>' +
       remLeave +
       ' ngày</strong></div>' +
       '</div>' +
       '</div>' +
       '</div>' +
       '<div class="panel">' +
-      '<div class="panel-header"><h3 class="panel-title">Tiện ích & Quản trị hệ thống</h3></div>' +
+      '<div class="panel-header"><h3 class="panel-title">Tiện ích & Quản trị đơn vị</h3></div>' +
       '<div class="panel-body" style="display:flex;flex-direction:column;gap:10px">' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoMyTasks"><span>★ Việc của tôi (' +
-      myActiveDocs.length +
-      ' đang giải quyết)</span><span>→</span></button>' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoKanban"><span>📋 Bảng Phân công công việc</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoKanban"><span>📋 Phân công & Xuất Excel công việc (' +
+      myTasks.length +
+      ' việc của tôi)</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoMyTasks"><span>📄 Văn bản tôi tham mưu (' +
+      myDocs.length +
+      ' đang xử lý)</span><span>→</span></button>' +
       '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoStaff"><span>👥 Quản lý Nhân sự & Tài khoản</span><span>→</span></button>' +
-      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoCloud"><span>☁️ Cấu hình Cloud (Firebase) & GitHub</span><span>→</span></button>' +
+      '<button type="button" class="btn btn-secondary" style="justify-content:space-between;padding:12px 14px" id="mobGoCloud"><span>💾 Lưu trữ Firebase & Sao lưu dữ liệu</span><span>→</span></button>' +
       '<button type="button" class="btn btn-danger" style="justify-content:center;padding:12px 14px;margin-top:6px" id="mobLogoutBtn">Đăng xuất khỏi hệ thống</button>' +
       '</div>' +
       '</div>';
