@@ -84,6 +84,12 @@
     taskSearch: '',
     staffDeptFilter: 'ALL',
     staffSearch: '',
+    periodMode: 'all', // 'all' | 'month' | 'quarter' | 'year' | 'custom'
+    periodMonth: (todayInit.getMonth() + 1) || 12,
+    periodQuarter: 'Q4',
+    periodYear: todayInit.getFullYear() || 2026,
+    periodFrom: (todayInit.getFullYear() || 2026) + '-01-01',
+    periodTo: getTodayISO(),
     onlyMyTasks: false,
     leaveYear: todayInit.getFullYear() || 2026,
     leaveMonth: (todayInit.getMonth() + 1) || 12, // 1..12
@@ -417,8 +423,317 @@
     kanban: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="5" height="15" rx="1"/></svg>',
     star: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
     key: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
-    lock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+    lock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    report: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>',
+    calendar: '<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
   };
+
+  /* ========================================================================
+     BỘ LỌC KỲ THỜI GIAN & XUẤT BÁO CÁO (THÁNG • QUÝ • NĂM • TỰ CHỌN NGÀY)
+     ======================================================================== */
+
+  const QUARTER_META = {
+    Q1: { label: 'Quý I (Tháng 01 – 03)', startM: 1, endM: 3, slug: 'Quy_I' },
+    Q2: { label: 'Quý II (Tháng 04 – 06)', startM: 4, endM: 6, slug: 'Quy_II' },
+    H1: { label: '6 tháng đầu năm (Tháng 01 – 06)', startM: 1, endM: 6, slug: '6_Thang_Dau_Nam' },
+    Q3: { label: 'Quý III (Tháng 07 – 09)', startM: 7, endM: 9, slug: 'Quy_III' },
+    '9M': { label: '9 tháng đầu năm (Tháng 01 – 09)', startM: 1, endM: 9, slug: '9_Thang_Dau_Nam' },
+    Q4: { label: 'Quý IV (Tháng 10 – 12)', startM: 10, endM: 12, slug: 'Quy_IV' },
+    H2: { label: '6 tháng cuối năm (Tháng 07 – 12)', startM: 7, endM: 12, slug: '6_Thang_Cuoi_Nam' }
+  };
+
+  function resolvePeriodRange(mode, year, month, quarter, fromDate, toDate) {
+    const y = parseInt(year, 10) || 2026;
+    if (mode === 'month') {
+      const m = Math.min(12, Math.max(1, parseInt(month, 10) || 1));
+      const mm = String(m).padStart(2, '0');
+      const lastDay = new Date(y, m, 0).getDate();
+      return {
+        mode: 'month',
+        start: y + '-' + mm + '-01',
+        end: y + '-' + mm + '-' + String(lastDay).padStart(2, '0'),
+        label: 'Tháng ' + mm + ' năm ' + y,
+        slug: 'Thang_' + mm + '_' + y
+      };
+    }
+    if (mode === 'quarter') {
+      const qKey = QUARTER_META[quarter] ? quarter : 'Q1';
+      const q = QUARTER_META[qKey];
+      const sm = String(q.startM).padStart(2, '0');
+      const em = String(q.endM).padStart(2, '0');
+      const lastDay = new Date(y, q.endM, 0).getDate();
+      return {
+        mode: 'quarter',
+        start: y + '-' + sm + '-01',
+        end: y + '-' + em + '-' + String(lastDay).padStart(2, '0'),
+        label: q.label + ' năm ' + y,
+        slug: q.slug + '_' + y
+      };
+    }
+    if (mode === 'year') {
+      return {
+        mode: 'year',
+        start: y + '-01-01',
+        end: y + '-12-31',
+        label: 'Năm ' + y,
+        slug: 'Nam_' + y
+      };
+    }
+    if (mode === 'custom') {
+      let s = fromDate || y + '-01-01';
+      let e = toDate || getTodayISO();
+      if (e < s) {
+        const tmp = s;
+        s = e;
+        e = tmp;
+      }
+      return {
+        mode: 'custom',
+        start: s,
+        end: e,
+        label: 'Từ ngày ' + formatDateVN(s) + ' đến ngày ' + formatDateVN(e),
+        slug: 'Tu_' + s + '_den_' + e
+      };
+    }
+    return {
+      mode: 'all',
+      start: '',
+      end: '',
+      label: 'Toàn bộ thời gian',
+      slug: 'Tat_Ca'
+    };
+  }
+
+  function getActiveUiPeriodRange() {
+    return resolvePeriodRange(
+      ui.periodMode,
+      ui.periodYear,
+      ui.periodMonth,
+      ui.periodQuarter,
+      ui.periodFrom,
+      ui.periodTo
+    );
+  }
+
+  function isDateInRange(isoDate, range) {
+    if (!range || range.mode === 'all' || (!range.start && !range.end)) return true;
+    if (!isoDate) return false;
+    if (range.start && isoDate < range.start) return false;
+    if (range.end && isoDate > range.end) return false;
+    return true;
+  }
+
+  function isSpanOverlappingRange(startIso, endIso, range) {
+    if (!range || range.mode === 'all' || (!range.start && !range.end)) return true;
+    const s = startIso || endIso || '';
+    const e = endIso || startIso || '';
+    if (!s) return false;
+    if (range.start && e < range.start) return false;
+    if (range.end && s > range.end) return false;
+    return true;
+  }
+
+  function buildInlinePeriodBarHtml(defaultExportScope) {
+    const years = [2025, 2026, 2027];
+    const yearSelectHtml =
+      '<select id="inlinePeriodYear" class="form-control filter-select" style="min-width:95px;padding:6px 8px">' +
+      years
+        .map(function (yr) {
+          return '<option value="' + yr + '"' + (Number(ui.periodYear) === yr ? ' selected' : '') + '>Năm ' + yr + '</option>';
+        })
+        .join('') +
+      '</select>';
+
+    let subControls = '';
+    if (ui.periodMode === 'month') {
+      subControls =
+        '<select id="inlinePeriodMonth" class="form-control filter-select" style="min-width:115px;padding:6px 8px">' +
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+          .map(function (m) {
+            return (
+              '<option value="' +
+              m +
+              '"' +
+              (Number(ui.periodMonth) === m ? ' selected' : '') +
+              '>Tháng ' +
+              String(m).padStart(2, '0') +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>' +
+        yearSelectHtml;
+    } else if (ui.periodMode === 'quarter') {
+      subControls =
+        '<select id="inlinePeriodQuarter" class="form-control filter-select" style="min-width:190px;padding:6px 8px">' +
+        Object.keys(QUARTER_META)
+          .map(function (qk) {
+            return (
+              '<option value="' +
+              qk +
+              '"' +
+              (ui.periodQuarter === qk ? ' selected' : '') +
+              '>' +
+              esc(QUARTER_META[qk].label) +
+              '</option>'
+            );
+          })
+          .join('') +
+        '</select>' +
+        yearSelectHtml;
+    } else if (ui.periodMode === 'year') {
+      subControls = yearSelectHtml;
+    } else if (ui.periodMode === 'custom') {
+      subControls =
+        '<input type="date" id="inlinePeriodFrom" class="form-control" style="width:142px;padding:5px 8px" value="' +
+        esc(ui.periodFrom) +
+        '">' +
+        '<span style="color:var(--text-muted);font-weight:600">→</span>' +
+        '<input type="date" id="inlinePeriodTo" class="form-control" style="width:142px;padding:5px 8px" value="' +
+        esc(ui.periodTo) +
+        '">';
+    }
+
+    const activeRange = getActiveUiPeriodRange();
+
+    return (
+      '<div class="inline-period-bar">' +
+      '<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12.5px;color:var(--brand-primary-darker)">' +
+      UI_ICONS.calendar +
+      ' Kỳ xem / báo cáo:</span>' +
+      '<select id="inlinePeriodMode" class="form-control filter-select" style="min-width:165px;padding:6px 10px;font-weight:600">' +
+      '<option value="all"' + (ui.periodMode === 'all' ? ' selected' : '') + '>Tất cả thời gian</option>' +
+      '<option value="month"' + (ui.periodMode === 'month' ? ' selected' : '') + '>Theo từng Tháng</option>' +
+      '<option value="quarter"' + (ui.periodMode === 'quarter' ? ' selected' : '') + '>Theo Quý / 6 tháng</option>' +
+      '<option value="year"' + (ui.periodMode === 'year' ? ' selected' : '') + '>Theo Năm</option>' +
+      '<option value="custom"' + (ui.periodMode === 'custom' ? ' selected' : '') + '>Tự chọn từ ngày – đến ngày</option>' +
+      '</select>' +
+      subControls +
+      (ui.periodMode !== 'all'
+        ? '<span class="badge-status badge-doing" style="font-size:11.5px">' +
+          esc(activeRange.label) +
+          '</span>' +
+          '<button type="button" class="btn btn-sm btn-secondary" id="inlinePeriodResetBtn">Bỏ lọc kỳ</button>'
+        : '') +
+      '<button type="button" class="btn btn-sm btn-primary" style="margin-left:auto" id="inlineOpenReportModalBtn" data-report-scope="' +
+      esc(defaultExportScope || 'both_books') +
+      '">' +
+      UI_ICONS.report +
+      ' Xuất báo cáo Tháng / Quý / Năm</button>' +
+      '</div>'
+    );
+  }
+
+  function bindInlinePeriodBarEvents() {
+    const modeEl = document.getElementById('inlinePeriodMode');
+    if (modeEl) {
+      modeEl.addEventListener('change', function (e) {
+        ui.periodMode = e.target.value;
+        renderActiveView();
+      });
+    }
+    const monthEl = document.getElementById('inlinePeriodMonth');
+    if (monthEl) {
+      monthEl.addEventListener('change', function (e) {
+        ui.periodMonth = parseInt(e.target.value, 10) || 1;
+        renderActiveView();
+      });
+    }
+    const quarterEl = document.getElementById('inlinePeriodQuarter');
+    if (quarterEl) {
+      quarterEl.addEventListener('change', function (e) {
+        ui.periodQuarter = e.target.value;
+        renderActiveView();
+      });
+    }
+    const yearEl = document.getElementById('inlinePeriodYear');
+    if (yearEl) {
+      yearEl.addEventListener('change', function (e) {
+        ui.periodYear = parseInt(e.target.value, 10) || 2026;
+        renderActiveView();
+      });
+    }
+    const fromEl = document.getElementById('inlinePeriodFrom');
+    if (fromEl) {
+      fromEl.addEventListener('change', function (e) {
+        ui.periodFrom = e.target.value;
+        if (ui.periodTo && ui.periodTo < ui.periodFrom) ui.periodTo = ui.periodFrom;
+        renderActiveView();
+      });
+    }
+    const toEl = document.getElementById('inlinePeriodTo');
+    if (toEl) {
+      toEl.addEventListener('change', function (e) {
+        ui.periodTo = e.target.value;
+        renderActiveView();
+      });
+    }
+    const resetEl = document.getElementById('inlinePeriodResetBtn');
+    if (resetEl) {
+      resetEl.addEventListener('click', function () {
+        ui.periodMode = 'all';
+        renderActiveView();
+      });
+    }
+    const openRepBtn = document.getElementById('inlineOpenReportModalBtn');
+    if (openRepBtn) {
+      openRepBtn.addEventListener('click', function () {
+        openReportExportModal(openRepBtn.getAttribute('data-report-scope') || 'both_books');
+      });
+    }
+  }
+
+  function buildSmartOfficerOptionsHtml(records, rawField, selectedVal) {
+    const map = {};
+    getScopedUsers().forEach(function (u) {
+      map[u.id] = { key: u.id, label: 'Đ/c ' + u.fullName + (u.title ? ' (' + u.title + ')' : ''), count: 0 };
+    });
+    let emptyCount = 0;
+    records.forEach(function (item) {
+      const raw = String(item[rawField] || '').trim();
+      if (!raw) {
+        emptyCount++;
+        return;
+      }
+      const res = resolveOfficer(raw, item.deptId);
+      const k = res.user ? res.user.id : raw;
+      if (!map[k]) {
+        map[k] = {
+          key: k,
+          label: res.fullLabel,
+          count: 0
+        };
+      }
+      map[k].count++;
+    });
+
+    const sortedKeys = Object.keys(map).sort(function (a, b) {
+      return map[b].count - map[a].count;
+    });
+
+    let html = '';
+    sortedKeys.forEach(function (k) {
+      html +=
+        '<option value="' +
+        esc(k) +
+        '"' +
+        (selectedVal === k ? ' selected' : '') +
+        '>' +
+        esc(map[k].label) +
+        ' (' +
+        map[k].count +
+        ')</option>';
+    });
+    if (emptyCount > 0) {
+      html +=
+        '<option value="__EMPTY__"' +
+        (selectedVal === '__EMPTY__' ? ' selected' : '') +
+        '>Chưa ghi tên người tham mưu (' +
+        emptyCount +
+        ')</option>';
+    }
+    return html;
+  }
 
   function showToast(msg, type) {
     const container = document.getElementById('toastContainer');
@@ -728,36 +1043,42 @@
   }
 
   function renderDashboardView(container) {
-    const docs = getScopedDocs();
+    const activeRange = getActiveUiPeriodRange();
+    const docs = getScopedDocs().filter(function (d) {
+      return isDateInRange(d.issueDate, activeRange);
+    });
     const kpis = computeDocKpis(docs);
     const today = getTodayISO();
     const leavesToday = getScopedLeaves().filter(function (lv) {
       return lv.status === 'Đã duyệt' && lv.startDate <= today && lv.endDate >= today;
     });
-    const urgentDocs = docs
-      .filter(function (d) {
-        return d.status !== 'Đã xử lý';
-      })
+    const recentOrActiveDocs = docs
+      .slice()
       .sort(function (a, b) {
-        return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
+        const aAct = a.status !== 'Đã xử lý' ? 0 : 1;
+        const bAct = b.status !== 'Đã xử lý' ? 0 : 1;
+        if (aAct !== bAct) return aAct - bAct;
+        return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
       })
-      .slice(0, 6);
+      .slice(0, 8);
 
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Tổng quan & Thống kê điều hành năm 2026</h2>' +
-      '<p class="page-subtitle">Đơn vị giám sát: <strong>' +
+      '<h2 class="page-title">Tổng quan & Thống kê điều hành</h2>' +
+      '<p class="page-subtitle">Đơn vị: <strong>' +
       esc(getDeptName(ui.scopeDeptId)) +
-      '</strong> • Ngày hệ thống: ' +
-      formatDateVN(today) +
-      '</p>' +
+      '</strong> • Kỳ dữ liệu: <strong>' +
+      esc(activeRange.label) +
+      '</strong></p>' +
       '</div>' +
       '<div class="page-actions">' +
-      '<button type="button" class="btn btn-secondary" id="dashMyWorkBtn">Việc của tôi</button>' +
+      '<button type="button" class="btn btn-secondary" id="dashExportReportBtn">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
       '<button type="button" class="btn btn-primary" id="dashAddDocBtn">+ Thêm văn bản mới</button>' +
       '</div>' +
       '</div>';
+
+    html += buildInlinePeriodBarHtml('full');
 
     // Cảnh báo nhanh nếu có văn bản quá hạn hoặc quân số nghỉ phép hôm nay
     if (kpis.overdue > 0 || leavesToday.length > 0) {
@@ -804,17 +1125,18 @@
       '<div class="panel-body"><div class="chart-box-tall"><canvas id="chartMonthlyStack"></canvas></div></div>' +
       '</div>';
 
-    // Danh sách văn bản cần ưu tiên đôn đốc
+    // Danh sách văn bản mới nhất / đang giải quyết trong kỳ
     html +=
       '<div class="panel">' +
       '<div class="panel-header">' +
-      '<h3 class="panel-title">Văn bản đang giải quyết & cần đôn đốc tiến độ</h3>' +
+      '<h3 class="panel-title">Văn bản mới nhất & đang theo dõi trong kỳ</h3>' +
       '<button type="button" class="btn btn-sm btn-secondary" id="dashGoAllDocs">Mở Sổ văn bản →</button>' +
       '</div>' +
-      renderDocListHtml(urgentDocs) +
+      renderDocListHtml(recentOrActiveDocs) +
       '</div>';
 
     container.innerHTML = html;
+    bindInlinePeriodBarEvents();
 
     // Gắn sự kiện cho 5 thẻ KPI -> bấm để nhảy sang Sổ văn bản và lọc ngay
     container.querySelectorAll('[data-kpi-filter]').forEach(function (card) {
@@ -828,10 +1150,8 @@
     document.getElementById('dashAddDocBtn').addEventListener('click', function () {
       openDocModal(null);
     });
-    document.getElementById('dashMyWorkBtn').addEventListener('click', function () {
-      ui.onlyMyTasks = true;
-      ui.docKpiFilter = 'all';
-      switchTab('documents');
+    document.getElementById('dashExportReportBtn').addEventListener('click', function () {
+      openReportExportModal('full');
     });
     document.getElementById('dashGoAllDocs').addEventListener('click', function () {
       switchTab('documents');
@@ -983,7 +1303,10 @@
      ======================================================================== */
 
   function renderDocumentsView(container) {
-    const allScopedDocs = getScopedDocs();
+    const activeRange = getActiveUiPeriodRange();
+    const allScopedDocs = getScopedDocs().filter(function (d) {
+      return isDateInRange(d.issueDate, activeRange);
+    });
 
     // Lọc theo Sổ (Tham mưu vs Văn bản đi) trước để tính KPI của sổ đang chọn
     const bookFilteredDocs = allScopedDocs.filter(function (d) {
@@ -1002,13 +1325,18 @@
         if (ui.docKpiFilter === 'done' && d.status !== 'Đã xử lý') return false;
         if (ui.docKpiFilter === 'overdue' && !isDocOverdue(d)) return false;
 
-        const docType = d.docType || SEED.classifyDocBySymbol(d.symbol);
+        const docType = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
         if (ui.docTypeFilter !== 'all' && docType !== ui.docTypeFilter) return false;
 
         if (ui.docDrafterFilter !== 'all') {
-          const res = resolveOfficer(d.drafterRaw, d.deptId);
-          const uid = res.user ? res.user.id : d.drafterRaw;
-          if (uid !== ui.docDrafterFilter) return false;
+          const raw = String(d.drafterRaw || '').trim();
+          if (ui.docDrafterFilter === '__EMPTY__') {
+            if (raw !== '') return false;
+          } else {
+            const res = resolveOfficer(raw, d.deptId);
+            const uid = res.user ? res.user.id : raw;
+            if (uid !== ui.docDrafterFilter) return false;
+          }
         }
 
         if (ui.docSearch.trim()) {
@@ -1021,6 +1349,8 @@
             ' ' +
             (d.recipient || '') +
             ' ' +
+            (d.note || '') +
+            ' ' +
             docType +
             ' ' +
             res.fullLabel +
@@ -1032,13 +1362,15 @@
         return true;
       })
       .sort(function (a, b) {
-        return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+        const cmp = String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+        if (cmp !== 0) return cmp;
+        return Number(b.stt || 0) - Number(a.stt || 0);
       });
 
     // Tập hợp các loại văn bản hiện có để tạo bộ lọc chính xác
     const docTypesSet = {};
-    allScopedDocs.forEach(function (d) {
-      const t = d.docType || SEED.classifyDocBySymbol(d.symbol);
+    bookFilteredDocs.forEach(function (d) {
+      const t = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
       docTypesSet[t] = (docTypesSet[t] || 0) + 1;
     });
     const docTypes = Object.keys(docTypesSet).sort();
@@ -1046,35 +1378,28 @@
     const thamMuuCount = allScopedDocs.filter(function (d) { return d.book === 'tham_muu'; }).length;
     const vbDiCount = allScopedDocs.filter(function (d) { return d.book === 'van_ban_di'; }).length;
 
-    const staffOptions = getScopedUsers()
-      .map(function (u) {
-        return (
-          '<option value="' +
-          esc(u.id) +
-          '"' +
-          (ui.docDrafterFilter === u.id ? ' selected' : '') +
-          '>Đ/c ' +
-          esc(u.fullName) +
-          ' (' +
-          esc(u.title) +
-          ')</option>'
-        );
-      })
-      .join('');
+    const staffOptions = buildSmartOfficerOptionsHtml(bookFilteredDocs, 'drafterRaw', ui.docDrafterFilter);
+    const defaultExportScope =
+      ui.docBookFilter === 'tham_muu'
+        ? 'tham_muu'
+        : ui.docBookFilter === 'van_ban_di'
+        ? 'van_ban_di'
+        : 'both_books';
 
     let html =
       '<div class="page-header">' +
       '<div>' +
       '<h2 class="page-title">Sổ văn bản</h2>' +
-      '<p class="page-subtitle">Theo dõi Sổ văn bản tham mưu & Sổ văn bản đi của <strong>' +
+      '<p class="page-subtitle">Tích hợp Sổ văn bản tham mưu & Sổ theo dõi văn bản đi của <strong>' +
       esc(getDeptName(ui.scopeDeptId)) +
-      '</strong> (tự động nhận diện thể loại từ Số/Ký hiệu)</p>' +
+      '</strong></p>' +
       '</div>' +
       '<div class="page-actions">' +
-      '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">⬇ Xuất Excel</button>' +
+      '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
       '<button type="button" class="btn btn-primary" id="btnOpenNewDoc">+ Vào sổ văn bản</button>' +
       '</div>' +
-      '</div>';
+      '</div>' +
+      buildInlinePeriodBarHtml(defaultExportScope);
 
     // Thanh chuyển đổi 2 Sổ văn bản
     html +=
@@ -1144,6 +1469,7 @@
       '</div>';
 
     container.innerHTML = html;
+    bindInlinePeriodBarEvents();
 
     // Bind events
     container.querySelectorAll('.book-tab[data-book]').forEach(function (tab) {
@@ -1205,7 +1531,7 @@
     });
 
     document.getElementById('btnExportDocsCsv').addEventListener('click', function () {
-      exportDocsToCsv(filteredDocs);
+      openReportExportModal(defaultExportScope);
     });
 
     bindDocRowEvents(container);
@@ -1512,13 +1838,26 @@
       ? 'van_ban_di'
       : 'tham_muu';
 
+    function suggestNextSymbol(bookType) {
+      let maxNum = 0;
+      db.documents.forEach(function (d) {
+        if (d.deptId === targetDeptId && d.book === bookType && d.symbol) {
+          const m = String(d.symbol).match(/^(\d+)\//);
+          if (m) {
+            const n = parseInt(m[1], 10);
+            if (n > maxNum) maxNum = n;
+          }
+        }
+      });
+      const next = maxNum > 0 ? String(maxNum + 1).padStart(bookType === 'van_ban_di' ? 2 : 1, '0') : '01';
+      return bookType === 'tham_muu' ? next + '/TTr-' + targetDeptId : next + '/' + targetDeptId;
+    }
+
     const defaultSymbol = existingDoc
       ? existingDoc.symbol
-      : defaultBook === 'tham_muu'
-      ? '475/TTr-' + targetDeptId
-      : '70/' + targetDeptId;
+      : suggestNextSymbol(defaultBook);
 
-    const initialType = SEED.classifyDocBySymbol(defaultSymbol);
+    const initialType = SEED.classifyDocBySymbol(defaultSymbol, existingDoc ? existingDoc.summary : '');
 
     const staffSelectHtml = canAssignAnyone
       ? (deptUsers.length > 0
@@ -1649,15 +1988,25 @@
     openModal(isEdit ? 'Cập nhật / Điều chuyển văn bản' : 'Vào sổ & Giao xử lý văn bản mới', bodyHtml, footerHtml);
 
     const symInput = document.getElementById('modalDocSymbol');
+    const summaryInputEl = document.getElementById('modalDocSummary');
+    const bookSelectEl = document.getElementById('modalDocBook');
     const previewEl = document.getElementById('modalAutoTypePreview');
     const drafterEl = document.getElementById('modalDocDrafter');
     const issueEl = document.getElementById('modalDocIssueDate');
     const deadlineEl = document.getElementById('modalDocDeadline');
     const conflictAlertEl = document.getElementById('modalLeaveConflictAlert');
 
-    symInput.addEventListener('input', function () {
-      previewEl.textContent = SEED.classifyDocBySymbol(symInput.value);
-    });
+    function updateTypePreview() {
+      previewEl.textContent = SEED.classifyDocBySymbol(symInput.value, summaryInputEl.value);
+    }
+    symInput.addEventListener('input', updateTypePreview);
+    summaryInputEl.addEventListener('input', updateTypePreview);
+    if (!isEdit) {
+      bookSelectEl.addEventListener('change', function () {
+        symInput.value = suggestNextSymbol(bookSelectEl.value);
+        updateTypePreview();
+      });
+    }
 
     // Kiểm tra xung đột lịch nghỉ phép của người được giao việc ngay thời gian thực
     function refreshLeaveWarning() {
@@ -1828,8 +2177,10 @@
   }
 
   function renderTasksView(container) {
+    const activeRange = getActiveUiPeriodRange();
     const allTasks = getScopedTasks().filter(function (t) {
       if (ui.onlyMyTasks && !isTaskMine(t, ui.currentUser)) return false;
+      if (!isSpanOverlappingRange(t.startDate, t.deadline, activeRange)) return false;
       return true;
     });
 
@@ -1843,9 +2194,14 @@
         if (ui.taskKpiFilter === 'overdue' && !isTaskOverdue(t)) return false;
         if (ui.taskCategoryFilter !== 'all' && t.category !== ui.taskCategoryFilter) return false;
         if (ui.taskAssigneeFilter !== 'all') {
-          const res = resolveOfficer(t.assigneeRaw, t.deptId);
-          const uid = res.user ? res.user.id : t.assigneeRaw;
-          if (uid !== ui.taskAssigneeFilter) return false;
+          const raw = String(t.assigneeRaw || '').trim();
+          if (ui.taskAssigneeFilter === '__EMPTY__') {
+            if (raw !== '') return false;
+          } else {
+            const res = resolveOfficer(raw, t.deptId);
+            const uid = res.user ? res.user.id : raw;
+            if (uid !== ui.taskAssigneeFilter) return false;
+          }
         }
         if (ui.taskSearch.trim()) {
           const q = ui.taskSearch.trim().toLowerCase();
@@ -1874,21 +2230,7 @@
         return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
       });
 
-    const staffOptions = getScopedUsers()
-      .map(function (u) {
-        return (
-          '<option value="' +
-          esc(u.id) +
-          '"' +
-          (ui.taskAssigneeFilter === u.id ? ' selected' : '') +
-          '>Đ/c ' +
-          esc(u.fullName) +
-          ' (' +
-          esc(u.title) +
-          ')</option>'
-        );
-      })
-      .join('');
+    const staffOptions = buildSmartOfficerOptionsHtml(allTasks, 'assigneeRaw', ui.taskAssigneeFilter);
 
     const catOptions = (SEED.LOAI_CONG_VIEC || [])
       .map(function (c) {
@@ -1913,11 +2255,12 @@
       '</strong> • Giao việc, cập nhật tiến độ xử lý và kết xuất biểu tổng hợp Excel</p>' +
       '</div>' +
       '<div class="page-actions">' +
-      '<label class="btn btn-secondary" style="cursor:pointer" title="Nhập danh sách công việc từ tệp Excel (.xlsx, .csv)">⬆ Nhập Excel<input type="file" id="inputImportTasksExcel" accept=".xlsx,.xls,.csv" class="hidden"></label>' +
-      '<button type="button" class="btn btn-secondary" id="btnExportTasksExcel">⬇ Xuất Excel công việc</button>' +
+      '<label class="btn btn-secondary" style="cursor:pointer" title="Nhập danh sách công việc từ tệp Excel (.xlsx, .csv)">Nhập Excel<input type="file" id="inputImportTasksExcel" accept=".xlsx,.xls,.csv" class="hidden"></label>' +
+      '<button type="button" class="btn btn-secondary" id="btnExportTasksExcel">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
       '<button type="button" class="btn btn-primary" id="btnOpenNewTask">+ Thêm công việc</button>' +
       '</div>' +
-      '</div>';
+      '</div>' +
+      buildInlinePeriodBarHtml('tasks');
 
     // Thanh chuyển đổi chế độ xem (Bảng danh sách vs Bảng tiến độ Kanban) + Việc của tôi
     html +=
@@ -2006,6 +2349,7 @@
     }
 
     container.innerHTML = html;
+    bindInlinePeriodBarEvents();
 
     // Gắn sự kiện
     container.querySelectorAll('[data-task-view]').forEach(function (btn) {
@@ -2067,7 +2411,7 @@
     });
 
     document.getElementById('btnExportTasksExcel').addEventListener('click', function () {
-      exportTasksToExcel(filteredTasks);
+      openReportExportModal('tasks');
     });
 
     document.getElementById('inputImportTasksExcel').addEventListener('change', handleImportTasksExcel);
@@ -2908,6 +3252,7 @@
       '<p class="page-subtitle">Theo dõi quân số trực quan trước khi giao văn bản gấp • Tự động khấu trừ quỹ phép năm khi phê duyệt</p>' +
       '</div>' +
       '<div class="page-actions">' +
+      '<button type="button" class="btn btn-secondary" id="btnExportLeavesReport">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
       '<button type="button" class="btn btn-primary" id="btnNewLeaveReq">+ Đăng ký nghỉ phép</button>' +
       '</div>' +
       '</div>';
@@ -3112,6 +3457,9 @@
     });
 
     document.getElementById('btnNewLeaveReq').addEventListener('click', openNewLeaveModal);
+    document.getElementById('btnExportLeavesReport').addEventListener('click', function () {
+      openReportExportModal('leaves');
+    });
 
     // Gắn sự kiện Duyệt / Từ chối / Xóa đơn nghỉ phép
     container.querySelectorAll('[data-leave-approve]').forEach(function (btn) {
@@ -4530,6 +4878,690 @@
 
     window.XLSX.writeFile(wb, 'Sao_Luu_Tong_Hop_' + fileTag + '_' + getTodayISO() + '.xlsx');
     showToast('Đã xuất tệp Excel sao lưu tổng hợp (Công việc, Văn bản, Nghỉ phép)!');
+  }
+
+  /* ========================================================================
+     TRUNG TÂM XUẤT BÁO CÁO THEO THÁNG, QUÝ, NĂM & TỰ CHỌN NGÀY
+     ======================================================================== */
+
+  function openReportExportModal(defaultScope) {
+    const state = {
+      mode: ui.periodMode === 'all' ? 'month' : ui.periodMode,
+      month: ui.periodMonth || 12,
+      quarter: ui.periodQuarter || 'Q4',
+      year: ui.periodYear || 2026,
+      from: ui.periodFrom || '2026-11-15',
+      to: ui.periodTo || getTodayISO(),
+      scope: defaultScope || 'both_books' // 'both_books' | 'tham_muu' | 'van_ban_di' | 'tasks' | 'leaves' | 'full'
+    };
+
+    function getRange() {
+      return resolvePeriodRange(state.mode, state.year, state.month, state.quarter, state.from, state.to);
+    }
+
+    function collectDataForRange(range) {
+      const allDocs = getScopedDocs().filter(function (d) {
+        return isDateInRange(d.issueDate, range);
+      });
+      const docsThamMuu = allDocs.filter(function (d) { return d.book === 'tham_muu'; });
+      const docsVbDi = allDocs.filter(function (d) { return d.book === 'van_ban_di'; });
+      const tasks = getScopedTasks().filter(function (t) {
+        return isSpanOverlappingRange(t.startDate, t.deadline, range);
+      });
+      const leaves = getScopedLeaves().filter(function (lv) {
+        return isSpanOverlappingRange(lv.startDate, lv.endDate, range);
+      });
+      return {
+        allDocs: allDocs,
+        docsThamMuu: docsThamMuu,
+        docsVbDi: docsVbDi,
+        tasks: tasks,
+        leaves: leaves
+      };
+    }
+
+    function renderModalContent() {
+      const range = getRange();
+      const data = collectDataForRange(range);
+
+      let targetDocs = data.allDocs;
+      if (state.scope === 'tham_muu') targetDocs = data.docsThamMuu;
+      else if (state.scope === 'van_ban_di') targetDocs = data.docsVbDi;
+
+      const byType = {};
+      const byOfficer = {};
+      targetDocs.forEach(function (d) {
+        const t = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
+        byType[t] = (byType[t] || 0) + 1;
+        const raw = String(d.drafterRaw || '').trim();
+        const offLabel = raw ? resolveOfficer(raw, d.deptId).nameWithPrefix : 'Chưa ghi tên';
+        byOfficer[offLabel] = (byOfficer[offLabel] || 0) + 1;
+      });
+
+      const typePills = Object.keys(byType)
+        .sort(function (a, b) { return byType[b] - byType[a]; })
+        .map(function (k) {
+          return '<span class="report-stat-pill">' + esc(k) + ': <strong>' + byType[k] + '</strong></span>';
+        })
+        .join('');
+
+      const officerPills = Object.keys(byOfficer)
+        .sort(function (a, b) { return byOfficer[b] - byOfficer[a]; })
+        .map(function (k) {
+          return '<span class="report-stat-pill">' + esc(k) + ': <strong>' + byOfficer[k] + '</strong></span>';
+        })
+        .join('');
+
+      let controlsHtml = '';
+      const yearOpts = [2025, 2026, 2027]
+        .map(function (yr) {
+          return '<option value="' + yr + '"' + (Number(state.year) === yr ? ' selected' : '') + '>Năm ' + yr + '</option>';
+        })
+        .join('');
+
+      if (state.mode === 'month') {
+        controlsHtml =
+          '<div class="form-grid-2">' +
+          '<div class="form-group">' +
+          '<label class="form-label">Chọn Tháng báo cáo</label>' +
+          '<select id="repMonthSel" class="form-control">' +
+          [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            .map(function (m) {
+              return (
+                '<option value="' +
+                m +
+                '"' +
+                (Number(state.month) === m ? ' selected' : '') +
+                '>Tháng ' +
+                String(m).padStart(2, '0') +
+                '</option>'
+              );
+            })
+            .join('') +
+          '</select>' +
+          '</div>' +
+          '<div class="form-group">' +
+          '<label class="form-label">Chọn Năm</label>' +
+          '<select id="repYearSel" class="form-control">' +
+          yearOpts +
+          '</select>' +
+          '</div>' +
+          '</div>';
+      } else if (state.mode === 'quarter') {
+        controlsHtml =
+          '<div class="form-grid-2">' +
+          '<div class="form-group">' +
+          '<label class="form-label">Chọn Quý / Kỳ sơ kết</label>' +
+          '<select id="repQuarterSel" class="form-control">' +
+          Object.keys(QUARTER_META)
+            .map(function (qk) {
+              return (
+                '<option value="' +
+                qk +
+                '"' +
+                (state.quarter === qk ? ' selected' : '') +
+                '>' +
+                esc(QUARTER_META[qk].label) +
+                '</option>'
+              );
+            })
+            .join('') +
+          '</select>' +
+          '</div>' +
+          '<div class="form-group">' +
+          '<label class="form-label">Chọn Năm</label>' +
+          '<select id="repYearSel" class="form-control">' +
+          yearOpts +
+          '</select>' +
+          '</div>' +
+          '</div>';
+      } else if (state.mode === 'year') {
+        controlsHtml =
+          '<div class="form-group">' +
+          '<label class="form-label">Chọn Năm tổng kết báo cáo</label>' +
+          '<select id="repYearSel" class="form-control">' +
+          yearOpts +
+          '</select>' +
+          '</div>';
+      } else if (state.mode === 'custom') {
+        controlsHtml =
+          '<div class="form-grid-2">' +
+          '<div class="form-group">' +
+          '<label class="form-label">Từ ngày *</label>' +
+          '<input type="date" id="repFromInput" class="form-control" value="' +
+          esc(state.from) +
+          '">' +
+          '</div>' +
+          '<div class="form-group">' +
+          '<label class="form-label">Đến ngày *</label>' +
+          '<input type="date" id="repToInput" class="form-control" value="' +
+          esc(state.to) +
+          '">' +
+          '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">' +
+          '<button type="button" class="btn btn-sm btn-secondary" data-preset-range="giaoban">Kỳ giao ban (15 tháng trước → 14 tháng này)</button>' +
+          '<button type="button" class="btn btn-sm btn-secondary" data-preset-range="mtd">Từ đầu tháng đến nay</button>' +
+          '<button type="button" class="btn btn-sm btn-secondary" data-preset-range="30d">30 ngày gần nhất</button>' +
+          '</div>';
+      }
+
+      const bodyHtml =
+        '<div class="period-mode-tabs">' +
+        '<button type="button" class="period-mode-btn' + (state.mode === 'month' ? ' active' : '') + '" data-rep-mode="month">Theo Tháng</button>' +
+        '<button type="button" class="period-mode-btn' + (state.mode === 'quarter' ? ' active' : '') + '" data-rep-mode="quarter">Theo Quý</button>' +
+        '<button type="button" class="period-mode-btn' + (state.mode === 'year' ? ' active' : '') + '" data-rep-mode="year">Theo Năm</button>' +
+        '<button type="button" class="period-mode-btn' + (state.mode === 'custom' ? ' active' : '') + '" data-rep-mode="custom">Tự chọn ngày</button>' +
+        '</div>' +
+        controlsHtml +
+        '<div class="form-group" style="margin-bottom:0">' +
+        '<label class="form-label">Nội dung sổ / biểu báo cáo cần xuất</label>' +
+        '<select id="repScopeSel" class="form-control">' +
+        '<option value="both_books"' + (state.scope === 'both_books' ? ' selected' : '') + '>Sổ văn bản (Gồm cả Sổ văn bản tham mưu & Sổ văn bản đi)</option>' +
+        '<option value="tham_muu"' + (state.scope === 'tham_muu' ? ' selected' : '') + '>Chỉ Sổ văn bản tham mưu</option>' +
+        '<option value="van_ban_di"' + (state.scope === 'van_ban_di' ? ' selected' : '') + '>Chỉ Sổ theo dõi văn bản đi của phòng</option>' +
+        '<option value="tasks"' + (state.scope === 'tasks' ? ' selected' : '') + '>Báo cáo Phân công công việc của phòng</option>' +
+        '<option value="leaves"' + (state.scope === 'leaves' ? ' selected' : '') + '>Báo cáo Lịch nghỉ phép & Công tác</option>' +
+        '<option value="full"' + (state.scope === 'full' ? ' selected' : '') + '>Báo cáo Tổng hợp toàn diện (Thống kê + 2 Sổ VB + Công việc + Nghỉ phép)</option>' +
+        '</select>' +
+        '</div>' +
+        '<div class="report-preview-card">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+        '<strong style="color:var(--brand-primary-darker);font-size:13.5px">Số liệu trong kỳ: ' +
+        esc(range.label) +
+        '</strong>' +
+        '<span style="font-size:12px;color:var(--text-muted)">(' +
+        formatDateVN(range.start) +
+        ' → ' +
+        formatDateVN(range.end) +
+        ')</span>' +
+        '</div>' +
+        '<div class="report-stat-pills">' +
+        '<span class="report-stat-pill">Tổng văn bản: <strong>' + data.allDocs.length + '</strong></span>' +
+        '<span class="report-stat-pill">Sổ tham mưu: <strong>' + data.docsThamMuu.length + '</strong></span>' +
+        '<span class="report-stat-pill">Sổ VB đi: <strong>' + data.docsVbDi.length + '</strong></span>' +
+        '<span class="report-stat-pill">Công việc: <strong>' + data.tasks.length + '</strong></span>' +
+        '<span class="report-stat-pill">Đơn phép/CT: <strong>' + data.leaves.length + '</strong></span>' +
+        '</div>' +
+        (typePills
+          ? '<div style="margin-top:8px;font-size:11.5px;color:var(--text-muted);font-weight:600">Phân theo loại văn bản:</div><div class="report-stat-pills" style="margin-top:4px">' +
+            typePills +
+            '</div>'
+          : '') +
+        (officerPills
+          ? '<div style="margin-top:8px;font-size:11.5px;color:var(--text-muted);font-weight:600">Phân theo người tham mưu:</div><div class="report-stat-pills" style="margin-top:4px">' +
+            officerPills +
+            '</div>'
+          : '') +
+        '</div>';
+
+      const footerHtml =
+        '<button type="button" class="btn btn-secondary" id="repApplyViewBtn" title="Lọc trực tiếp trên màn hình theo kỳ này">Xem trên màn hình</button>' +
+        '<button type="button" class="btn btn-secondary" id="repPrintBtn">In biểu A4 / PDF</button>' +
+        '<button type="button" class="btn btn-primary" id="repExportExcelBtn">' + UI_ICONS.report + ' Xuất Excel (.XLSX)</button>';
+
+      openModal('Xuất báo cáo Tháng • Quý • Năm • Tự chọn ngày', bodyHtml, footerHtml);
+
+      const modalBody = document.getElementById('appModalBody');
+      modalBody.querySelectorAll('[data-rep-mode]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.mode = btn.getAttribute('data-rep-mode');
+          renderModalContent();
+        });
+      });
+
+      const mSel = document.getElementById('repMonthSel');
+      if (mSel) {
+        mSel.addEventListener('change', function (e) {
+          state.month = parseInt(e.target.value, 10) || 1;
+          renderModalContent();
+        });
+      }
+      const qSel = document.getElementById('repQuarterSel');
+      if (qSel) {
+        qSel.addEventListener('change', function (e) {
+          state.quarter = e.target.value;
+          renderModalContent();
+        });
+      }
+      const ySel = document.getElementById('repYearSel');
+      if (ySel) {
+        ySel.addEventListener('change', function (e) {
+          state.year = parseInt(e.target.value, 10) || 2026;
+          renderModalContent();
+        });
+      }
+      const fInp = document.getElementById('repFromInput');
+      if (fInp) {
+        fInp.addEventListener('change', function (e) {
+          state.from = e.target.value;
+          renderModalContent();
+        });
+      }
+      const tInp = document.getElementById('repToInput');
+      if (tInp) {
+        tInp.addEventListener('change', function (e) {
+          state.to = e.target.value;
+          renderModalContent();
+        });
+      }
+
+      modalBody.querySelectorAll('[data-preset-range]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const p = btn.getAttribute('data-preset-range');
+          const now = new Date();
+          const curY = now.getFullYear();
+          const curM = now.getMonth() + 1;
+          if (p === 'giaoban') {
+            const prevDate = new Date(curY, curM - 2, 15);
+            const endDate = new Date(curY, curM - 1, 14);
+            state.from =
+              prevDate.getFullYear() +
+              '-' +
+              String(prevDate.getMonth() + 1).padStart(2, '0') +
+              '-15';
+            state.to =
+              endDate.getFullYear() +
+              '-' +
+              String(endDate.getMonth() + 1).padStart(2, '0') +
+              '-14';
+          } else if (p === 'mtd') {
+            state.from = curY + '-' + String(curM).padStart(2, '0') + '-01';
+            state.to = getTodayISO();
+          } else if (p === '30d') {
+            const d30 = new Date(now.getTime() - 29 * 86400000);
+            state.from =
+              d30.getFullYear() +
+              '-' +
+              String(d30.getMonth() + 1).padStart(2, '0') +
+              '-' +
+              String(d30.getDate()).padStart(2, '0');
+            state.to = getTodayISO();
+          }
+          renderModalContent();
+        });
+      });
+
+      document.getElementById('repScopeSel').addEventListener('change', function (e) {
+        state.scope = e.target.value;
+        renderModalContent();
+      });
+
+      document.getElementById('repApplyViewBtn').addEventListener('click', function () {
+        ui.periodMode = state.mode;
+        ui.periodMonth = state.month;
+        ui.periodQuarter = state.quarter;
+        ui.periodYear = state.year;
+        ui.periodFrom = state.from;
+        ui.periodTo = state.to;
+        if (state.scope === 'tham_muu' || state.scope === 'van_ban_di') {
+          ui.docBookFilter = state.scope;
+          closeModal();
+          switchTab('documents');
+        } else if (state.scope === 'tasks') {
+          closeModal();
+          switchTab('tasks');
+        } else {
+          closeModal();
+          renderActiveView();
+        }
+        showToast('Đã áp dụng bộ lọc kỳ: ' + getRange().label);
+      });
+
+      document.getElementById('repPrintBtn').addEventListener('click', function () {
+        const curRange = getRange();
+        exportPeriodReportPrint(curRange, state.scope, collectDataForRange(curRange));
+      });
+
+      document.getElementById('repExportExcelBtn').addEventListener('click', function () {
+        const curRange = getRange();
+        exportPeriodReportExcel(curRange, state.scope, collectDataForRange(curRange));
+        closeModal();
+      });
+    }
+
+    renderModalContent();
+  }
+
+  function buildDocSheetRows(deptUpper, bookTitle, periodLabel, docs) {
+    const sorted = docs.slice().sort(function (a, b) {
+      const cmp = String(a.issueDate || '').localeCompare(String(b.issueDate || ''));
+      if (cmp !== 0) return cmp;
+      return Number(a.stt || 0) - Number(b.stt || 0);
+    });
+
+    const aoa = [
+      ['THANH TRA TỈNH CAO BẰNG'],
+      [deptUpper],
+      [bookTitle.toUpperCase() + ' — ' + periodLabel.toUpperCase()],
+      [],
+      ['TT', 'Số Công văn; ngày, tháng, năm ban hành', 'Loại văn bản', 'Nội dung văn bản', 'Người tham mưu', 'Ghi chú / Lưu trữ', 'Trạng thái']
+    ];
+
+    sorted.forEach(function (d, idx) {
+      const raw = String(d.drafterRaw || '').trim();
+      const offLabel = raw ? resolveOfficer(raw, d.deptId).fullLabel : '';
+      const symAndDate =
+        d.symbol && d.symbol.toLowerCase().indexOf('ngày ') === 0
+          ? d.symbol
+          : (d.symbol || '') + (d.issueDate ? ' ngày ' + formatDateVN(d.issueDate) : '');
+
+      aoa.push([
+        idx + 1,
+        symAndDate.trim(),
+        d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary),
+        d.summary || '',
+        offLabel,
+        d.note || '',
+        d.status || 'Đã xử lý'
+      ]);
+    });
+    return aoa;
+  }
+
+  function exportPeriodReportExcel(range, scope, data) {
+    const deptLabel = getDeptName(ui.scopeDeptId);
+    const deptUpper = deptLabel.toUpperCase();
+    const fileTag = (ui.scopeDeptId === 'ALL' ? 'ToanCoQuan' : ui.scopeDeptId).replace(/[^A-Za-z0-9_-]/g, '_');
+
+    if (!window.XLSX) {
+      // Fallback CSV khi mất mạng
+      const list = scope === 'tham_muu' ? data.docsThamMuu : scope === 'van_ban_di' ? data.docsVbDi : data.allDocs;
+      exportDocsToCsv(list);
+      return;
+    }
+
+    const wb = window.XLSX.utils.book_new();
+
+    // 1. Sheet TỔNG HỢP THỐNG KÊ KỲ BÁO CÁO
+    const targetDocs =
+      scope === 'tham_muu'
+        ? data.docsThamMuu
+        : scope === 'van_ban_di'
+        ? data.docsVbDi
+        : data.allDocs;
+
+    const byType = {};
+    const byOfficer = {};
+    targetDocs.forEach(function (d) {
+      const t = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
+      byType[t] = (byType[t] || 0) + 1;
+      const raw = String(d.drafterRaw || '').trim();
+      const offName = raw ? resolveOfficer(raw, d.deptId).fullLabel : 'Chưa ghi tên người tham mưu';
+      byOfficer[offName] = (byOfficer[offName] || 0) + 1;
+    });
+
+    const sumAoa = [
+      ['THANH TRA TỈNH CAO BẰNG'],
+      [deptUpper],
+      ['BÁO CÁO TỔNG HỢP VĂN BẢN & CÔNG VIỆC — ' + range.label.toUpperCase()],
+      ['Khoảng thời gian: Từ ngày ' + formatDateVN(range.start) + ' đến ngày ' + formatDateVN(range.end) + ' (Xuất ngày ' + formatDateVN(getTodayISO()) + ')'],
+      [],
+      ['I. CHỈ TIÊU TỔNG HỢP TRONG KỲ', 'SỐ LƯỢNG'],
+      ['Tổng số văn bản ban hành / tham mưu', data.allDocs.length],
+      ['  - Trong đó: Sổ văn bản tham mưu', data.docsThamMuu.length],
+      ['  - Trong đó: Sổ theo dõi văn bản đi của phòng', data.docsVbDi.length],
+      ['Tổng số đầu việc công việc trong kỳ', data.tasks.length],
+      ['Tổng số lượt nghỉ phép / công tác trong kỳ', data.leaves.length],
+      [],
+      ['II. THỐNG KÊ THEO LOẠI VĂN BẢN', 'SỐ LƯỢNG']
+    ];
+
+    Object.keys(byType)
+      .sort(function (a, b) { return byType[b] - byType[a]; })
+      .forEach(function (t) {
+        sumAoa.push([t, byType[t]]);
+      });
+
+    sumAoa.push([]);
+    sumAoa.push(['III. THỐNG KÊ KHỐI LƯỢNG THEO NGƯỜI THAM MƯU', 'SỐ LƯỢNG VĂN BẢN']);
+    Object.keys(byOfficer)
+      .sort(function (a, b) { return byOfficer[b] - byOfficer[a]; })
+      .forEach(function (off) {
+        sumAoa.push([off, byOfficer[off]]);
+      });
+
+    const wsSum = window.XLSX.utils.aoa_to_sheet(sumAoa);
+    wsSum['!cols'] = [{ wch: 52 }, { wch: 22 }];
+    window.XLSX.utils.book_append_sheet(wb, wsSum, 'Tong_Hop_Ky');
+
+    // 2. Các Sheet chi tiết theo lựa chọn
+    const docColsWidth = [
+      { wch: 6 }, { wch: 30 }, { wch: 16 }, { wch: 58 }, { wch: 26 }, { wch: 26 }, { wch: 14 }
+    ];
+
+    if (scope === 'both_books' || scope === 'tham_muu' || scope === 'full') {
+      const wsTM = window.XLSX.utils.aoa_to_sheet(
+        buildDocSheetRows(deptUpper, 'Sổ văn bản tham mưu', range.label, data.docsThamMuu)
+      );
+      wsTM['!cols'] = docColsWidth;
+      window.XLSX.utils.book_append_sheet(wb, wsTM, 'So_Tham_Muu');
+    }
+
+    if (scope === 'both_books' || scope === 'van_ban_di' || scope === 'full') {
+      const wsDi = window.XLSX.utils.aoa_to_sheet(
+        buildDocSheetRows(deptUpper, 'Sổ theo dõi văn bản đi', range.label, data.docsVbDi)
+      );
+      wsDi['!cols'] = docColsWidth;
+      window.XLSX.utils.book_append_sheet(wb, wsDi, 'So_Van_Ban_Di');
+    }
+
+    if (scope === 'tasks' || scope === 'full') {
+      const taskAoa = [
+        ['THANH TRA TỈNH CAO BẰNG'],
+        [deptUpper],
+        ['BÁO CÁO PHÂN CÔNG & TIẾN ĐỘ CÔNG VIỆC — ' + range.label.toUpperCase()],
+        [],
+        ['STT', 'Mã / Số VB', 'Nội dung công việc', 'Nhóm nghiệp vụ', 'Cán bộ chủ trì', 'Phối hợp', 'Ngày giao', 'Hạn hoàn thành', 'Tiến độ (%)', 'Trạng thái', 'Kết quả / Ghi chú']
+      ];
+      data.tasks.forEach(function (t, i) {
+        const raw = String(t.assigneeRaw || '').trim();
+        const off = raw ? resolveOfficer(raw, t.deptId).fullLabel : '';
+        taskAoa.push([
+          i + 1, t.code || '', t.title || '', t.category || '', off, t.coordinators || '',
+          formatDateVN(t.startDate), formatDateVN(t.deadline), (t.progress || 0) + '%', t.status || '', t.resultNote || ''
+        ]);
+      });
+      const wsTasks = window.XLSX.utils.aoa_to_sheet(taskAoa);
+      wsTasks['!cols'] = [{ wch: 6 }, { wch: 15 }, { wch: 50 }, { wch: 22 }, { wch: 26 }, { wch: 24 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 15 }, { wch: 32 }];
+      window.XLSX.utils.book_append_sheet(wb, wsTasks, 'Cong_Viec_Phong');
+    }
+
+    if (scope === 'leaves' || scope === 'full') {
+      const lvAoa = [
+        ['THANH TRA TỈNH CAO BẰNG'],
+        [deptUpper],
+        ['BÁO CÁO LỊCH NGHỈ PHÉP & CÔNG TÁC — ' + range.label.toUpperCase()],
+        [],
+        ['STT', 'Cán bộ', 'Chức danh', 'Loại nghỉ / Công tác', 'Từ ngày', 'Đến ngày', 'Số ngày', 'Lý do', 'Trạng thái', 'Người duyệt']
+      ];
+      data.leaves.forEach(function (lv, i) {
+        const u = db.users.find(function (x) { return x.id === lv.userId; });
+        const meta = getLeaveTypeMeta(lv.leaveType);
+        lvAoa.push([
+          i + 1, u ? 'Đ/c ' + u.fullName : lv.userId, u ? u.title : '', meta.label,
+          formatDateVN(lv.startDate), formatDateVN(lv.endDate), lv.days, lv.reason || '', lv.status || '', lv.approvedBy || ''
+        ]);
+      });
+      const wsLv = window.XLSX.utils.aoa_to_sheet(lvAoa);
+      wsLv['!cols'] = [{ wch: 6 }, { wch: 24 }, { wch: 18 }, { wch: 22 }, { wch: 13 }, { wch: 13 }, { wch: 10 }, { wch: 36 }, { wch: 14 }, { wch: 22 }];
+      window.XLSX.utils.book_append_sheet(wb, wsLv, 'Nghi_Phep');
+    }
+
+    const fileName = 'Bao_Cao_' + fileTag + '_' + range.slug + '.xlsx';
+    window.XLSX.writeFile(wb, fileName);
+    showToast('Đã xuất báo cáo Excel: ' + range.label + '!');
+  }
+
+  function exportPeriodReportPrint(range, scope, data) {
+    const deptLabel = getDeptName(ui.scopeDeptId);
+    const docsToPrint = (
+      scope === 'tham_muu'
+        ? data.docsThamMuu
+        : scope === 'van_ban_di'
+        ? data.docsVbDi
+        : data.allDocs
+    )
+      .slice()
+      .sort(function (a, b) {
+        return String(a.issueDate || '').localeCompare(String(b.issueDate || ''));
+      });
+
+    const titleMap = {
+      both_books: 'BÁO CÁO THỐNG KÊ SỔ VĂN BẢN THAM MƯU & VĂN BẢN ĐI',
+      tham_muu: 'BÁO CÁO SỔ VĂN BẢN THAM MƯU',
+      van_ban_di: 'BÁO CÁO SỔ THEO DÕI VĂN BẢN ĐI CỦA PHÒNG',
+      tasks: 'BÁO CÁO KẾT QUẢ THỰC HIỆN CÔNG VIỆC CỦA PHÒNG',
+      leaves: 'BÁO CÁO TỔNG HỢP NGHỈ PHÉP & CÔNG TÁC',
+      full: 'BÁO CÁO TỔNG HỢP CÔNG TÁC VĂN BẢN & ĐIỀU HÀNH NỘI BỘ'
+    };
+
+    let tableHtml = '';
+    if (scope === 'tasks') {
+      tableHtml =
+        '<table><thead><tr><th>STT</th><th>Số VB</th><th>Nội dung công việc</th><th>Cán bộ chủ trì</th><th>Thời hạn</th><th>Tiến độ</th><th>Trạng thái</th></tr></thead><tbody>' +
+        data.tasks
+          .map(function (t, i) {
+            const raw = String(t.assigneeRaw || '').trim();
+            const off = raw ? resolveOfficer(raw, t.deptId).fullLabel : '';
+            return (
+              '<tr><td style="text-align:center">' +
+              (i + 1) +
+              '</td><td>' +
+              esc(t.code || '') +
+              '</td><td>' +
+              esc(t.title) +
+              '</td><td>' +
+              esc(off) +
+              '</td><td style="text-align:center">' +
+              formatDateVN(t.deadline) +
+              '</td><td style="text-align:center">' +
+              (t.progress || 0) +
+              '%</td><td>' +
+              esc(t.status) +
+              '</td></tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table>';
+    } else if (scope === 'leaves') {
+      tableHtml =
+        '<table><thead><tr><th>STT</th><th>Cán bộ</th><th>Loại nghỉ</th><th>Từ ngày</th><th>Đến ngày</th><th>Số ngày</th><th>Lý do</th><th>Trạng thái</th></tr></thead><tbody>' +
+        data.leaves
+          .map(function (lv, i) {
+            const u = db.users.find(function (x) { return x.id === lv.userId; });
+            const meta = getLeaveTypeMeta(lv.leaveType);
+            return (
+              '<tr><td style="text-align:center">' +
+              (i + 1) +
+              '</td><td>' +
+              esc(u ? 'Đ/c ' + u.fullName : lv.userId) +
+              '</td><td>' +
+              esc(meta.label) +
+              '</td><td style="text-align:center">' +
+              formatDateVN(lv.startDate) +
+              '</td><td style="text-align:center">' +
+              formatDateVN(lv.endDate) +
+              '</td><td style="text-align:center">' +
+              lv.days +
+              '</td><td>' +
+              esc(lv.reason) +
+              '</td><td>' +
+              esc(lv.status) +
+              '</td></tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table>';
+    } else {
+      tableHtml =
+        '<table><thead><tr><th style="width:42px">TT</th><th style="width:165px">Số, ký hiệu; ngày ban hành</th><th style="width:95px">Loại VB</th><th>Nội dung văn bản</th><th style="width:135px">Người tham mưu</th></tr></thead><tbody>' +
+        docsToPrint
+          .map(function (d, i) {
+            const raw = String(d.drafterRaw || '').trim();
+            const off = raw ? resolveOfficer(raw, d.deptId).fullLabel : '';
+            const symDate =
+              d.symbol && d.symbol.toLowerCase().indexOf('ngày ') === 0
+                ? d.symbol
+                : (d.symbol || '') + (d.issueDate ? ' ngày ' + formatDateVN(d.issueDate) : '');
+            return (
+              '<tr><td style="text-align:center">' +
+              (i + 1) +
+              '</td><td>' +
+              esc(symDate) +
+              '</td><td>' +
+              esc(d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary)) +
+              '</td><td>' +
+              esc(d.summary) +
+              '</td><td>' +
+              esc(off) +
+              '</td></tr>'
+            );
+          })
+          .join('') +
+        '</tbody></table>';
+    }
+
+    const win = window.open('', '_blank');
+    if (!win) {
+      showToast('Trình duyệt đang chặn cửa sổ bật lên. Vui lòng cho phép mở tab in hoặc dùng nút Xuất Excel (.XLSX).', 'warn');
+      return;
+    }
+
+    win.document.write(
+      '<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>' +
+        esc(titleMap[scope] || 'Báo cáo') +
+        ' - ' +
+        esc(range.label) +
+        '</title>' +
+        '<style>' +
+        'body{font-family:"Times New Roman",Times,serif;color:#000;margin:20mm 15mm;font-size:13pt;line-height:1.4}' +
+        '.gov-head{display:flex;justify-content:space-between;margin-bottom:18px;text-align:center}' +
+        '.gov-left,.gov-right{width:48%}' +
+        '.gov-title{text-align:center;margin:18px 0}' +
+        '.gov-title h2{margin:0 0 6px;font-size:14pt;text-transform:uppercase}' +
+        '.gov-sum{margin-bottom:14px;font-size:12pt}' +
+        'table{width:100%;border-collapse:collapse;font-size:11.5pt}' +
+        'th,td{border:1px solid #222;padding:6px 8px;vertical-align:top}' +
+        'th{background:#f1f5f9;font-weight:bold;text-align:center}' +
+        '@media print{.no-print{display:none}}' +
+        '</style></head><body>' +
+        '<div class="no-print" style="margin-bottom:14px;text-align:right">' +
+        '<button onclick="window.print()" style="padding:8px 16px;background:#3387fd;color:#fff;border:none;border-radius:6px;font-weight:bold;cursor:pointer">In báo cáo / Lưu PDF</button>' +
+        '</div>' +
+        '<div class="gov-head">' +
+        '<div class="gov-left"><div>THANH TRA TỈNH CAO BẰNG</div><div><strong>' +
+        esc(deptLabel.toUpperCase()) +
+        '</strong></div><div style="margin-top:3px">———————</div></div>' +
+        '<div class="gov-right"><div><strong>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</strong></div><div><strong>Độc lập - Tự do - Hạnh phúc</strong></div><div style="margin-top:3px">———————————————</div></div>' +
+        '</div>' +
+        '<div class="gov-title">' +
+        '<h2>' +
+        esc(titleMap[scope] || 'BÁO CÁO THỐNG KÊ') +
+        '</h2>' +
+        '<div><strong>Kỳ báo cáo: ' +
+        esc(range.label) +
+        '</strong> <em>(Từ ngày ' +
+        formatDateVN(range.start) +
+        ' đến ngày ' +
+        formatDateVN(range.end) +
+        ')</em></div>' +
+        '</div>' +
+        '<div class="gov-sum">' +
+        '<strong>Tổng hợp số liệu trong kỳ:</strong> Tổng số văn bản: <strong>' +
+        data.allDocs.length +
+        '</strong> (Sổ tham mưu: <strong>' +
+        data.docsThamMuu.length +
+        '</strong>; Sổ văn bản đi: <strong>' +
+        data.docsVbDi.length +
+        '</strong>) • Công việc triển khai: <strong>' +
+        data.tasks.length +
+        '</strong>.' +
+        '</div>' +
+        tableHtml +
+        '</body></html>'
+    );
+    win.document.close();
   }
 
   function renderCloudConfigView(container) {

@@ -6,7 +6,8 @@
 (function (window) {
   'use strict';
 
-  const STORAGE_DATA_KEY = 'ttcb_app_data_2026_v3';
+  const STORAGE_DATA_KEY = 'ttcb_app_data_2026_v4';
+  const PREV_STORAGE_DATA_KEY = 'ttcb_app_data_2026_v3';
   const STORAGE_FB_CFG_KEY = 'ttcb_firebase_config_v3';
   const STORAGE_SNAPSHOTS_KEY = 'ttcb_data_snapshots_v3';
 
@@ -103,6 +104,23 @@
           });
           saveLocalOnly(parsed);
           return parsed;
+        }
+      }
+      // Kế thừa tài khoản & phòng ban người dùng vừa tạo ở phiên v3 (nếu có) khi nạp 2 sổ thực tế NV.IV
+      const prevRaw = window.localStorage.getItem(PREV_STORAGE_DATA_KEY);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        if (prev && Array.isArray(prev.users) && prev.users.length > 0) {
+          fresh.users = prev.users;
+        }
+        if (prev && Array.isArray(prev.departments) && prev.departments.length > 0) {
+          fresh.departments = prev.departments;
+        }
+        if (prev && Array.isArray(prev.leaves) && prev.leaves.length > 0) {
+          fresh.leaves = prev.leaves;
+        }
+        if (prev && Array.isArray(prev.messages) && prev.messages.length > 0) {
+          fresh.messages = prev.messages;
         }
       }
     } catch (e) {
