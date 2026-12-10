@@ -17,13 +17,13 @@
    * mọi thiết bị truy cập sẽ tự động kết nối và đồng bộ thời gian thực ngay khi mở ứng dụng.
    */
   const PRECONFIGURED_FIREBASE_CONFIG = {
-    apiKey: '',
-    authDomain: 'thanhtra-caobang-qlvb.firebaseapp.com',
-    databaseURL: 'https://thanhtra-caobang-qlvb-default-rtdb.asia-southeast1.firebasedatabase.app',
-    projectId: 'thanhtra-caobang-qlvb',
-    storageBucket: 'thanhtra-caobang-qlvb.appspot.com',
-    messagingSenderId: '',
-    appId: ''
+    apiKey: 'AIzaSyDUfFJ2YmQ6-Ckc8dTjYfNFpB7I1MQK0bA',
+    authDomain: 'tttt-174f6.firebaseapp.com',
+    databaseURL: 'https://tttt-174f6-default-rtdb.asia-southeast1.firebasedatabase.app',
+    projectId: 'tttt-174f6',
+    storageBucket: 'tttt-174f6.firebasestorage.app',
+    messagingSenderId: '968995319651',
+    appId: '1:968995319651:web:1241107c53d755cd6aed56'
   };
 
   let firebaseApp = null;
@@ -198,12 +198,17 @@
   function getSavedFirebaseMeta() {
     try {
       const raw = window.localStorage.getItem(STORAGE_FB_CFG_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.enabled && parsed.config && hasLiveFirebaseCredentials(parsed.config)) {
+          return parsed;
+        }
+      }
     } catch (_) {}
     if (hasLiveFirebaseCredentials(PRECONFIGURED_FIREBASE_CONFIG)) {
       return {
         enabled: true,
-        mode: 'auto',
+        mode: 'rtdb',
         config: Object.assign({}, PRECONFIGURED_FIREBASE_CONFIG)
       };
     }
@@ -286,7 +291,7 @@
           function (snapshot) {
             const remoteVal = snapshot.val();
             lastSyncTime = new Date().toLocaleTimeString('vi-VN');
-            if (remoteVal && remoteVal.users && remoteVal.documents) {
+            if (remoteVal && (remoteVal.users || remoteVal.departments || remoteVal.updatedAt)) {
               isApplyingRemote = true;
               const normalized = normalizeStateArrays(remoteVal);
               saveLocalOnly(normalized);
@@ -319,7 +324,7 @@
             lastSyncTime = new Date().toLocaleTimeString('vi-VN');
             if (docSnap.exists) {
               const remoteVal = docSnap.data();
-              if (remoteVal && remoteVal.users && remoteVal.documents) {
+              if (remoteVal && (remoteVal.users || remoteVal.departments || remoteVal.updatedAt)) {
                 isApplyingRemote = true;
                 const normalized = normalizeStateArrays(remoteVal);
                 saveLocalOnly(normalized);

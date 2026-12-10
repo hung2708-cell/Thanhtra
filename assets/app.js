@@ -5856,22 +5856,59 @@
       if (e.key === 'Escape') closeModal();
     });
 
-    // Khởi tạo lắng nghe đồng bộ Firebase / LocalStorage đa tab
+    // Khởi tạo lắng nghe đồng bộ Firebase thời gian thực
+    let lastAppliedTs = 0;
+    let shownPermWarn = false;
     SYNC.initSyncListeners({
       getCurrentState: function () {
         return db;
       },
       onRemoteUpdate: function (newState) {
+        if (newState && newState.updatedAt && newState.updatedAt === lastAppliedTs) {
+          return;
+        }
+        lastAppliedTs = (newState && newState.updatedAt) || Date.now();
         db = newState;
+
         if (ui.currentUser) {
+          const refreshedUser = (db.users || []).find(function (u) {
+            return u.id === ui.currentUser.id;
+          });
+          if (!refreshedUser || refreshedUser.active === false) {
+            logout();
+            showToast('Phiên đăng nhập đã kết thúc do tài khoản thay đổi.', 'warn');
+            return;
+          }
+          ui.currentUser = refreshedUser;
           renderAppChrome();
-          renderActiveView();
+
+          // Giữ nguyên nội dung đang gõ trong ô Chat nếu có tin nhắn mới đến cùng lúc
+          const modalOpen = !document.getElementById('appModalBackdrop').classList.contains('hidden');
+          if (!modalOpen) {
+            const chatBox = document.getElementById('chatMessageInput');
+            const draftChat = chatBox ? chatBox.value : null;
+            const hadChatFocus = chatBox && document.activeElement === chatBox;
+            renderActiveView();
+            if (draftChat !== null) {
+              const newChatBox = document.getElementById('chatMessageInput');
+              if (newChatBox) {
+                newChatBox.value = draftChat;
+                if (hadChatFocus) newChatBox.focus();
+              }
+            }
+          }
         }
       },
       onSyncStatus: function (info) {
         ui.syncInfo = info;
-        if (ui.currentUser) {
-          renderAppChrome();
+        if (
+          info &&
+          info.status === 'error' &&
+          !shownPermWarn &&
+          String(info.detail || '').toLowerCase().indexOf('permission') !== -1
+        ) {
+          shownPermWarn = true;
+          showToast('Cần bấm Publish ở mục Rules trên Firebase để bật đồng bộ đa thiết bị.', 'warn');
         }
       }
     });
