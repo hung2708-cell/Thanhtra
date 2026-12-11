@@ -171,6 +171,7 @@
 
     for (let i = 0; i < candidates.length; i++) {
       const u = candidates[i];
+      if (u.role === 'admin') continue;
       if (u.id.toLowerCase() === needle || u.username.toLowerCase() === needle) {
         return formatOfficerResolved(u);
       }
@@ -181,6 +182,18 @@
       for (let j = 0; j < shorts.length; j++) {
         if (String(shorts[j]).trim().toLowerCase() === needleNoPrefix) {
           return formatOfficerResolved(u);
+        }
+      }
+    }
+
+    // Đối chiếu thông minh theo đuôi họ tên (VD: "Hoàng Tuấn Anh" khớp "Tuấn Anh", "Nguyễn Thu Thủy" khớp "Thủy")
+    if (needleNoPrefix.length >= 2) {
+      for (let k = 0; k < candidates.length; k++) {
+        const u2 = candidates[k];
+        if (u2.role === 'admin' || !u2.fullName) continue;
+        const fullLow = u2.fullName.trim().toLowerCase();
+        if (fullLow.slice(-(needleNoPrefix.length + 1)) === ' ' + needleNoPrefix) {
+          return formatOfficerResolved(u2);
         }
       }
     }
@@ -207,11 +220,27 @@
     };
   }
 
-  function isDocMine(doc, user) {
-    if (!doc || !user) return false;
+  function getDocRelation(doc, user) {
+    if (!doc || !user || user.role === 'admin') return null;
     const resolved = resolveOfficer(doc.drafterRaw, doc.deptId);
-    if (resolved.user && resolved.user.id === user.id) return true;
-    return String(doc.drafterRaw || '').trim().toLowerCase() === user.fullName.toLowerCase();
+    if (resolved.user && resolved.user.id === user.id) return 'drafter';
+    if (String(doc.drafterRaw || '').trim().toLowerCase() === String(user.fullName || '').toLowerCase()) {
+      return 'drafter';
+    }
+    // Kiểm tra thêm trường hợp được nêu tên phối hợp/bút phê trong ghi chú văn bản
+    const noteText = String(doc.note || '').toLowerCase();
+    if (noteText) {
+      const tokens = [user.fullName].concat(Array.isArray(user.shortNames) ? user.shortNames : []);
+      for (let i = 0; i < tokens.length; i++) {
+        const tk = String(tokens[i] || '').trim().toLowerCase();
+        if (tk.length >= 2 && noteText.indexOf(tk) !== -1) return 'mentioned';
+      }
+    }
+    return null;
+  }
+
+  function isDocMine(doc, user) {
+    return !!getDocRelation(doc, user);
   }
 
   function isDocOverdue(doc) {
@@ -361,11 +390,31 @@
     });
   }
 
-  function isTaskMine(task, user) {
-    if (!task || !user) return false;
+  function getTaskRelation(task, user) {
+    if (!task || !user || user.role === 'admin') return null;
     const resolved = resolveOfficer(task.assigneeRaw, task.deptId);
-    if (resolved.user && resolved.user.id === user.id) return true;
-    return String(task.assigneeRaw || '').trim().toLowerCase() === user.fullName.toLowerCase();
+    if (resolved.user && resolved.user.id === user.id) return 'lead';
+    if (String(task.assigneeRaw || '').trim().toLowerCase() === String(user.fullName || '').toLowerCase()) {
+      return 'lead';
+    }
+    const coordRaw = String(task.coordinators || '').trim();
+    if (coordRaw) {
+      if (coordRaw.toLowerCase().indexOf('toàn thể') !== -1 && user.deptId === task.deptId) {
+        return 'coord';
+      }
+      const parts = coordRaw.split(/[,;/•&]+/);
+      for (let i = 0; i < parts.length; i++) {
+        const cleanPart = parts[i].replace(/^(đ\/c|đồng chí)\s+/i, '').trim();
+        if (!cleanPart) continue;
+        const cRes = resolveOfficer(cleanPart, task.deptId);
+        if (cRes.user && cRes.user.id === user.id) return 'coord';
+      }
+    }
+    return null;
+  }
+
+  function isTaskMine(task, user) {
+    return !!getTaskRelation(task, user);
   }
 
   function isTaskOverdue(task) {
@@ -413,8 +462,14 @@
      ======================================================================== */
 
   const MODAL_ICONS = {
-    info: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 12l2 2 4-4"/></svg>',
-    danger: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+    info: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 12l2 2 4-4"/></svg>',
+    doc: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
+    task: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 10l2 2 4-4"/><line x1="8" y1="16" x2="16" y2="16"/></svg>',
+    leave: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+    user: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>',
+    key: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
+    report: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>',
+    danger: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
   };
 
   const UI_ICONS = {
@@ -732,12 +787,26 @@
     const item = document.createElement('div');
     const kind = type || 'success';
     item.className = 'toast-item ' + kind;
-    const iconColor = kind === 'error' ? '#ef4444' : kind === 'warn' ? '#f59e0b' : '#3387fd';
     const iconSvg =
       kind === 'error'
-        ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="' + iconColor + '" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'
-        : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="' + iconColor + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.3 2.3 4.7-4.8"/></svg>';
-    item.innerHTML = '<span style="display:inline-flex;flex-shrink:0">' + iconSvg + '</span><span>' + esc(msg) + '</span>';
+        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'
+        : kind === 'warn'
+        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.3 2.3 4.7-4.8"/></svg>';
+    item.innerHTML =
+      '<span class="toast-icon-box">' +
+      iconSvg +
+      '</span>' +
+      '<span style="flex:1;line-height:1.35">' +
+      esc(msg) +
+      '</span>' +
+      '<button type="button" class="toast-close-btn" aria-label="Đóng">✕</button>';
+    const closeBtn = item.querySelector('.toast-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', function () {
+        if (item.parentNode) item.parentNode.removeChild(item);
+      });
+    }
     container.appendChild(item);
     setTimeout(function () {
       if (item.parentNode) item.parentNode.removeChild(item);
@@ -749,14 +818,29 @@
     const backdrop = document.getElementById('appModalBackdrop');
     const dialog = document.getElementById('appModalDialog');
     const iconEl = document.getElementById('appModalIcon');
+    const subEl = document.getElementById('appModalSubtitle');
+
     if (dialog) {
-      dialog.className = 'modal-dialog' + (opts.size === 'sm' ? ' modal-sm' : '');
+      let cls = 'modal-dialog';
+      if (opts.size === 'sm') cls += ' modal-sm';
+      else if (opts.size === 'lg') cls += ' modal-lg';
+      if (opts.danger) cls += ' is-danger';
+      else if (opts.warn) cls += ' is-warn';
+      dialog.className = cls;
     }
     if (iconEl) {
-      iconEl.className = 'modal-title-icon' + (opts.danger ? ' danger' : '');
-      iconEl.innerHTML = opts.danger ? MODAL_ICONS.danger : MODAL_ICONS.info;
+      iconEl.className =
+        'modal-title-icon' + (opts.danger ? ' danger' : opts.warn ? ' warn' : '');
+      const iconKey = opts.danger ? 'danger' : opts.icon || 'info';
+      iconEl.innerHTML = MODAL_ICONS[iconKey] || MODAL_ICONS.info;
     }
     document.getElementById('appModalTitle').innerHTML = title;
+    if (subEl) {
+      const defaultSub = ui.currentUser
+        ? 'Thanh tra tỉnh Cao Bằng • ' + getDeptName(ui.scopeDeptId)
+        : 'Thanh tra tỉnh Cao Bằng';
+      subEl.textContent = opts.subtitle || defaultSub;
+    }
     document.getElementById('appModalBody').innerHTML = bodyHtml;
     document.getElementById('appModalFooter').innerHTML = footerHtml || '';
     backdrop.classList.remove('hidden');
@@ -769,19 +853,25 @@
     const isDanger = cfg.danger !== false;
 
     const bodyHtml =
-      '<div style="font-size:14px;color:var(--text-secondary);line-height:1.55">' +
+      '<div class="modal-confirm-box' +
+      (isDanger ? ' danger' : '') +
+      '">' +
       message +
       '</div>';
 
     const footerHtml =
       '<button type="button" class="btn btn-secondary" id="sysConfirmCancelBtn">Hủy bỏ</button>' +
       '<button type="button" class="btn ' +
-      (isDanger ? 'btn-danger' : 'btn-primary') +
+      (isDanger ? 'btn-danger-solid' : 'btn-primary') +
       '" id="sysConfirmOkBtn">' +
       esc(confirmLabel) +
       '</button>';
 
-    openModal(esc(title), bodyHtml, footerHtml, { size: 'sm', danger: isDanger });
+    openModal(esc(title), bodyHtml, footerHtml, {
+      size: 'sm',
+      danger: isDanger,
+      subtitle: isDanger ? 'Thao tác cần xác nhận an toàn dữ liệu' : undefined
+    });
 
     document.getElementById('sysConfirmCancelBtn').addEventListener('click', closeModal);
     document.getElementById('sysConfirmOkBtn').addEventListener('click', function () {
@@ -1056,6 +1146,229 @@
     );
   }
 
+  function buildMyPriorityHubHtml(activeRange) {
+    const u = ui.currentUser;
+    if (!u || isAdmin(u)) return '';
+
+    const myTasks = getScopedTasks()
+      .filter(function (t) {
+        return isTaskMine(t, u) && isSpanOverlappingRange(t.startDate, t.deadline, activeRange);
+      })
+      .sort(function (a, b) {
+        const aDone = a.status === 'Đã xử lý' ? 1 : 0;
+        const bDone = b.status === 'Đã xử lý' ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const aOver = isTaskOverdue(a) ? 0 : 1;
+        const bOver = isTaskOverdue(b) ? 0 : 1;
+        if (aOver !== bOver) return aOver - bOver;
+        const aRel = getTaskRelation(a, u) === 'lead' ? 0 : 1;
+        const bRel = getTaskRelation(b, u) === 'lead' ? 0 : 1;
+        if (aRel !== bRel) return aRel - bRel;
+        return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
+      });
+
+    const myDocs = getScopedDocs()
+      .filter(function (d) {
+        return isDocMine(d, u) && isDateInRange(d.issueDate, activeRange);
+      })
+      .sort(function (a, b) {
+        const aDone = a.status === 'Đã xử lý' ? 1 : 0;
+        const bDone = b.status === 'Đã xử lý' ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const aOver = isDocOverdue(a) ? 0 : 1;
+        const bOver = isDocOverdue(b) ? 0 : 1;
+        if (aOver !== bOver) return aOver - bOver;
+        return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+      });
+
+    const activeMyTasks = myTasks.filter(function (t) { return t.status !== 'Đã xử lý'; }).length;
+    const overdueMyTasks = myTasks.filter(isTaskOverdue).length;
+    const activeMyDocs = myDocs.filter(function (d) { return d.status !== 'Đã xử lý'; }).length;
+    const overdueMyDocs = myDocs.filter(isDocOverdue).length;
+    const remLeave = calcRemainingAnnualLeave(u);
+
+    const taskListHtml =
+      myTasks.length === 0
+        ? '<div style="padding:18px 14px;font-size:12.5px;color:var(--text-muted);text-align:center">Chưa có đầu việc nào giao trực tiếp cho đồng chí trong kỳ này.</div>'
+        : '<div class="my-item-list">' +
+          myTasks
+            .slice(0, 5)
+            .map(function (t) {
+              const rel = getTaskRelation(t, u);
+              const overdue = isTaskOverdue(t);
+              const pct = Math.min(100, Math.max(0, Number(t.progress || (t.status === 'Đã xử lý' ? 100 : 0))));
+              const relBadge =
+                rel === 'lead'
+                  ? '<span class="badge-mine">★ Chủ trì</span>'
+                  : '<span class="badge-coord">Phối hợp</span>';
+              const stCls =
+                t.status === 'Đã xử lý' ? 'badge-done' : t.status === 'Đang xử lý' ? 'badge-doing' : 'badge-todo';
+
+              return (
+                '<div class="my-item-row">' +
+                '<div class="my-item-main">' +
+                '<div class="my-item-top">' +
+                relBadge +
+                (t.code ? '<span class="doc-symbol">[' + esc(t.code) + ']</span>' : '') +
+                (overdue ? '<span class="badge-status badge-overdue">Quá hạn</span>' : '') +
+                '</div>' +
+                '<div class="my-item-title" data-task-detail="' +
+                esc(t.id) +
+                '" title="Bấm xem chi tiết công việc">' +
+                esc(t.title) +
+                '</div>' +
+                '<div class="my-item-meta">Hạn: <strong style="color:' +
+                (overdue ? 'var(--danger)' : 'var(--text-secondary)') +
+                '">' +
+                formatDateVN(t.deadline) +
+                '</strong> • Tiến độ: <strong>' +
+                pct +
+                '%</strong></div>' +
+                '</div>' +
+                '<div class="my-item-right">' +
+                '<span class="badge-status ' +
+                stCls +
+                '">' +
+                esc(t.status) +
+                '</span>' +
+                (t.status !== 'Đã xử lý'
+                  ? '<button type="button" class="btn btn-sm btn-secondary" data-task-advance="' +
+                    esc(t.id) +
+                    '">' +
+                    (t.status === 'Chưa xử lý' ? '→ Xử lý' : '✓ Xong') +
+                    '</button>'
+                  : '') +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>';
+
+    const docListHtml =
+      myDocs.length === 0
+        ? '<div style="padding:18px 14px;font-size:12.5px;color:var(--text-muted);text-align:center">Chưa có văn bản tham mưu nào liên quan đến đồng chí trong kỳ này.</div>'
+        : '<div class="my-item-list">' +
+          myDocs
+            .slice(0, 5)
+            .map(function (d) {
+              const docType = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
+              const overdue = isDocOverdue(d);
+              const stCls =
+                d.status === 'Đã xử lý' ? 'badge-done' : d.status === 'Đang xử lý' ? 'badge-doing' : 'badge-todo';
+
+              return (
+                '<div class="my-item-row">' +
+                '<div class="my-item-main">' +
+                '<div class="my-item-top">' +
+                '<span class="doc-symbol clickable-link" data-doc-detail="' +
+                esc(d.id) +
+                '">' +
+                esc(d.symbol) +
+                '</span>' +
+                '<span class="doc-type-tag">' +
+                esc(docType) +
+                '</span>' +
+                (overdue ? '<span class="badge-status badge-overdue">Quá hạn</span>' : '') +
+                '</div>' +
+                '<div class="my-item-title" data-doc-detail="' +
+                esc(d.id) +
+                '" title="Bấm xem chi tiết văn bản">' +
+                esc(d.summary) +
+                '</div>' +
+                '<div class="my-item-meta">Ngày BH: ' +
+                formatDateVN(d.issueDate) +
+                (overdue || (d.deadline && d.deadline !== d.issueDate)
+                  ? ' • Hạn: <strong style="color:' +
+                    (overdue ? 'var(--danger)' : 'var(--text-secondary)') +
+                    '">' +
+                    formatDateVN(d.deadline) +
+                    '</strong>'
+                  : '') +
+                '</div>' +
+                '</div>' +
+                '<div class="my-item-right">' +
+                '<span class="badge-status ' +
+                stCls +
+                '">' +
+                esc(d.status) +
+                '</span>' +
+                (d.status !== 'Đã xử lý'
+                  ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-advance="' +
+                    esc(d.id) +
+                    '">' +
+                    (d.status === 'Chưa xử lý' ? '→ Xử lý' : '✓ Xong') +
+                    '</button>'
+                  : '') +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>';
+
+    return (
+      '<div class="my-priority-panel">' +
+      '<div class="my-priority-header">' +
+      '<div class="my-priority-user">' +
+      '<div class="my-priority-avatar">' +
+      esc(getInitials(u.fullName)) +
+      '</div>' +
+      '<div>' +
+      '<h3 class="my-priority-title">Văn bản &amp; Giao việc của Đ/c ' +
+      esc(u.fullName) +
+      '</h3>' +
+      '<p class="my-priority-sub">' +
+      esc(u.title || 'Cán bộ') +
+      ' • ' +
+      esc(getDeptName(u.deptId)) +
+      '</p>' +
+      '</div>' +
+      '</div>' +
+      '<div class="my-priority-pills">' +
+      '<button type="button" class="my-stat-chip' +
+      (overdueMyTasks > 0 ? ' has-alert' : '') +
+      '" id="myHubGoTasks">Giao việc: <strong>' +
+      myTasks.length +
+      '</strong>' +
+      (activeMyTasks > 0 ? ' (' + activeMyTasks + ' đang mở)' : '') +
+      '</button>' +
+      '<button type="button" class="my-stat-chip' +
+      (overdueMyDocs > 0 ? ' has-alert' : '') +
+      '" id="myHubGoDocs">Văn bản: <strong>' +
+      myDocs.length +
+      '</strong>' +
+      (activeMyDocs > 0 ? ' (' + activeMyDocs + ' chưa xong)' : '') +
+      '</button>' +
+      '<button type="button" class="my-stat-chip" id="myHubGoLeaves">Phép còn: <strong>' +
+      remLeave +
+      ' ngày</strong></button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="my-priority-grid">' +
+      '<div class="my-priority-col">' +
+      '<div class="my-col-head">' +
+      '<span>Giao việc liên quan đến tôi (' +
+      myTasks.length +
+      ')</span>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="myHubMoreTasks">Mở bảng việc →</button>' +
+      '</div>' +
+      taskListHtml +
+      '</div>' +
+      '<div class="my-priority-col">' +
+      '<div class="my-col-head">' +
+      '<span>Văn bản liên quan đến tôi (' +
+      myDocs.length +
+      ')</span>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="myHubMoreDocs">Mở sổ VB của tôi →</button>' +
+      '</div>' +
+      docListHtml +
+      '</div>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
   function renderDashboardView(container) {
     const activeRange = getActiveUiPeriodRange();
     const docs = getScopedDocs().filter(function (d) {
@@ -1069,9 +1382,12 @@
     const recentOrActiveDocs = docs
       .slice()
       .sort(function (a, b) {
+        const aMine = isDocMine(a, ui.currentUser) ? 0 : 1;
+        const bMine = isDocMine(b, ui.currentUser) ? 0 : 1;
         const aAct = a.status !== 'Đã xử lý' ? 0 : 1;
         const bAct = b.status !== 'Đã xử lý' ? 0 : 1;
         if (aAct !== bAct) return aAct - bAct;
+        if (aMine !== bMine) return aMine - bMine;
         return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
       })
       .slice(0, 6);
@@ -1092,6 +1408,9 @@
       '<button type="button" class="btn btn-primary" id="dashAddDocBtn">+ Vào sổ văn bản</button>' +
       '</div>' +
       '</div>';
+
+    // Ưu tiên hiển thị Văn bản & Giao việc của chính người đang đăng nhập lên đầu tiên
+    html += buildMyPriorityHubHtml(activeRange);
 
     // Cảnh báo gọn nếu có văn bản quá hạn hoặc quân số vắng hôm nay
     if (kpis.overdue > 0 || leavesToday.length > 0) {
@@ -1164,7 +1483,44 @@
       switchTab('documents');
     });
 
+    const goMyTasksBtn = document.getElementById('myHubGoTasks');
+    const moreMyTasksBtn = document.getElementById('myHubMoreTasks');
+    if (goMyTasksBtn) {
+      goMyTasksBtn.addEventListener('click', function () {
+        ui.onlyMyTasks = true;
+        switchTab('tasks');
+      });
+    }
+    if (moreMyTasksBtn) {
+      moreMyTasksBtn.addEventListener('click', function () {
+        switchTab('tasks');
+      });
+    }
+
+    const goMyDocsBtn = document.getElementById('myHubGoDocs');
+    const moreMyDocsBtn = document.getElementById('myHubMoreDocs');
+    if (goMyDocsBtn) {
+      goMyDocsBtn.addEventListener('click', function () {
+        ui.onlyMyTasks = true;
+        switchTab('documents');
+      });
+    }
+    if (moreMyDocsBtn) {
+      moreMyDocsBtn.addEventListener('click', function () {
+        ui.onlyMyTasks = true;
+        switchTab('documents');
+      });
+    }
+
+    const goMyLeavesBtn = document.getElementById('myHubGoLeaves');
+    if (goMyLeavesBtn) {
+      goMyLeavesBtn.addEventListener('click', function () {
+        switchTab('leaves');
+      });
+    }
+
     bindDocRowEvents(container);
+    bindTaskRowEvents(container);
     initDashboardCharts(docs, kpis);
   }
 
@@ -1369,10 +1725,24 @@
         return true;
       })
       .sort(function (a, b) {
+        // Ưu tiên văn bản liên quan đến người đang đăng nhập hiển thị lên đầu
+        const aMine = isDocMine(a, ui.currentUser) ? 0 : 1;
+        const bMine = isDocMine(b, ui.currentUser) ? 0 : 1;
+        if (aMine !== bMine) return aMine - bMine;
+        if (aMine === 0) {
+          const aAct = a.status !== 'Đã xử lý' ? 0 : 1;
+          const bAct = b.status !== 'Đã xử lý' ? 0 : 1;
+          if (aAct !== bAct) return aAct - bAct;
+        }
         const cmp = String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
         if (cmp !== 0) return cmp;
         return Number(b.stt || 0) - Number(a.stt || 0);
       });
+
+    const myDocsInScopeCount = allScopedDocs.filter(function (d) {
+      if (ui.docBookFilter !== 'all' && d.book !== ui.docBookFilter) return false;
+      return isDocMine(d, ui.currentUser);
+    }).length;
 
     // Tập hợp các loại văn bản hiện có để tạo bộ lọc chính xác
     const docTypesSet = {};
@@ -1435,7 +1805,11 @@
       '</div>' +
       '<button type="button" class="my-task-toggle' +
       (ui.onlyMyTasks ? ' active' : '') +
-      '" id="btnToggleMyDocs">' + UI_ICONS.star + ' Việc của tôi</button>' +
+      '" id="btnToggleMyDocs">' +
+      UI_ICONS.star +
+      ' Của tôi' +
+      (!isAdmin(ui.currentUser) ? ' (' + myDocsInScopeCount + ')' : '') +
+      '</button>' +
       '</div>';
 
     // Khung bộ lọc & Danh sách văn bản
@@ -1590,12 +1964,19 @@
       const officer = resolveOfficer(d.drafterRaw, d.deptId);
       const overdue = isDocOverdue(d);
       const canFullEdit = canManageDept(ui.currentUser, d.deptId);
-      const isMine = isDocMine(d, ui.currentUser);
+      const docRel = getDocRelation(d, ui.currentUser);
+      const isMine = !!docRel;
       const canUpdateStatus = canFullEdit || isMine;
       const bookLabel = d.book === 'tham_muu' ? 'Tham mưu' : 'VB đi';
       const urgentHtml =
         d.urgency && d.urgency !== 'Thường'
           ? '<span class="badge-urgent">' + esc(d.urgency) + '</span>'
+          : '';
+      const mineBadgeHtml =
+        docRel === 'drafter'
+          ? ' <span class="badge-mine">★ Của tôi</span>'
+          : docRel === 'mentioned'
+          ? ' <span class="badge-coord">Liên quan</span>'
           : '';
 
       // Chỉ hiển thị nơi nhận phụ nếu khác mẫu mặc định lặp lại hoặc có ghi chú
@@ -1640,9 +2021,13 @@
       }
 
       tableRows +=
-        '<tr>' +
+        '<tr' +
+        (isMine ? ' class="row-is-mine"' : '') +
+        '>' +
         '<td style="white-space:nowrap">' +
-        '<div class="doc-symbol">' +
+        '<div class="doc-symbol clickable-link" data-doc-detail="' +
+        esc(d.id) +
+        '" title="Bấm xem chi tiết văn bản">' +
         esc(d.symbol) +
         urgentHtml +
         '</div>' +
@@ -1660,7 +2045,9 @@
         '</div>' +
         '</td>' +
         '<td style="min-width:260px">' +
-        '<div class="doc-summary-text">' +
+        '<div class="doc-summary-text clickable-link" data-doc-detail="' +
+        esc(d.id) +
+        '">' +
         esc(d.summary) +
         '</div>' +
         metaSubHtml +
@@ -1671,6 +2058,7 @@
         '<td>' +
         '<span class="officer-display">' +
         esc(officer.nameWithPrefix) +
+        mineBadgeHtml +
         '</span>' +
         (officer.title ? '<span class="officer-title-sub">' + esc(officer.title) + '</span>' : '') +
         '</td>' +
@@ -1708,9 +2096,12 @@
       mobileCards +=
         '<div class="doc-mobile-card ' +
         cardStateCls +
+        (isMine ? ' card-is-mine' : '') +
         '">' +
         '<div class="doc-card-top">' +
-        '<div><span class="doc-symbol">' +
+        '<div><span class="doc-symbol clickable-link" data-doc-detail="' +
+        esc(d.id) +
+        '">' +
         esc(d.symbol) +
         '</span> ' +
         urgentHtml +
@@ -1718,12 +2109,16 @@
         (docType === 'Công văn' ? ' cong-van' : '') +
         '">' +
         esc(docType) +
-        '</span></div>' +
+        '</span>' +
+        mineBadgeHtml +
+        '</div>' +
         '<div>' +
         renderStatusBadgeHtml(d) +
         '</div>' +
         '</div>' +
-        '<div class="doc-card-summary">' +
+        '<div class="doc-card-summary clickable-link" data-doc-detail="' +
+        esc(d.id) +
+        '">' +
         esc(d.summary) +
         '</div>' +
         '<div class="doc-card-meta">' +
@@ -1839,6 +2234,15 @@
         doc.status = doc.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Đã xử lý';
         saveAndRender();
         showToast('Đã cập nhật ' + doc.symbol + ' → ' + doc.status);
+      });
+    });
+
+    // Bấm vào Số hiệu / Trích yếu -> Mở Popup xem chi tiết văn bản đồng bộ giao diện hệ thống
+    rootEl.querySelectorAll('[data-doc-detail]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        const docId = el.getAttribute('data-doc-detail');
+        const doc = db.documents.find(function (x) { return x.id === docId; });
+        if (doc) openDocDetailModal(doc);
       });
     });
 
@@ -1984,7 +2388,7 @@
       '<input type="text" id="modalDocSymbol" class="form-control" value="' +
       esc(defaultSymbol) +
       '" placeholder="VD: 475/TTr-NV.IV hoặc 468/KL-TTr">' +
-      '<div style="margin-top:4px;font-size:11.5px;color:var(--brand-primary)">Tự động phân loại: <strong id="modalAutoTypePreview">' +
+      '<div class="modal-auto-pill">Phân loại tự động: <strong id="modalAutoTypePreview">' +
       esc(initialType) +
       '</strong></div>' +
       '</div>' +
@@ -2058,7 +2462,12 @@
       (isEdit ? 'Lưu cập nhật' : 'Lưu vào sổ') +
       '</button>';
 
-    openModal(isEdit ? 'Cập nhật / Điều chuyển văn bản' : 'Vào sổ & Giao xử lý văn bản mới', bodyHtml, footerHtml);
+    openModal(
+      isEdit ? 'Cập nhật / Điều chuyển văn bản' : 'Vào sổ & Giao xử lý văn bản mới',
+      bodyHtml,
+      footerHtml,
+      { icon: 'doc', subtitle: 'Sổ văn bản • ' + getDeptName(targetDeptId) }
+    );
 
     const symInput = document.getElementById('modalDocSymbol');
     const summaryInputEl = document.getElementById('modalDocSummary');
@@ -2154,6 +2563,111 @@
       saveAndRender();
       showToast((isEdit ? 'Đã cập nhật ' : 'Đã thêm mới ') + payload.symbol + ' (' + payload.docType + ')');
     });
+  }
+
+  function openDocDetailModal(doc) {
+    if (!doc) return;
+    const docType = doc.docType || SEED.classifyDocBySymbol(doc.symbol, doc.summary);
+    const officer = resolveOfficer(doc.drafterRaw, doc.deptId);
+    const overdue = isDocOverdue(doc);
+    const docRel = getDocRelation(doc, ui.currentUser);
+    const canEdit = canManageDept(ui.currentUser, doc.deptId) || !!docRel;
+    const bookLabel = doc.book === 'tham_muu' ? 'Sổ văn bản tham mưu' : 'Sổ theo dõi văn bản đi';
+
+    const bodyHtml =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+      '<span class="doc-symbol" style="font-size:14.5px">' +
+      esc(doc.symbol) +
+      '</span>' +
+      '<span class="doc-type-tag">' +
+      esc(docType) +
+      '</span>' +
+      (doc.urgency && doc.urgency !== 'Thường' ? '<span class="badge-urgent">' + esc(doc.urgency) + '</span>' : '') +
+      (docRel ? '<span class="badge-mine">★ Liên quan đến tôi</span>' : '') +
+      '</div>' +
+      '<div>' +
+      renderStatusBadgeHtml(doc) +
+      '</div>' +
+      '</div>' +
+      '<div class="modal-detail-summary">' +
+      esc(doc.summary) +
+      '</div>' +
+      '<div class="modal-detail-grid">' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Loại sổ &amp; Đơn vị</div><div class="modal-detail-val">' +
+      esc(bookLabel) +
+      ' • ' +
+      esc(getDeptName(doc.deptId)) +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Người tham mưu</div><div class="modal-detail-val">' +
+      esc(officer.fullLabel) +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Ngày ban hành</div><div class="modal-detail-val">' +
+      formatDateVN(doc.issueDate) +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Hạn xử lý</div><div class="modal-detail-val" style="color:' +
+      (overdue ? 'var(--danger)' : 'inherit') +
+      '">' +
+      formatDateVN(doc.deadline) +
+      (overdue ? ' (Quá hạn)' : '') +
+      '</div></div>' +
+      '<div class="modal-detail-item span-2"><div class="modal-detail-label">Nơi nhận</div><div class="modal-detail-val">' +
+      esc(doc.recipient || '—') +
+      '</div></div>' +
+      (doc.note
+        ? '<div class="modal-detail-item span-2"><div class="modal-detail-label">Ghi chú / Ý kiến chỉ đạo</div><div class="modal-detail-val">' +
+          esc(doc.note) +
+          '</div></div>'
+        : '') +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-chat-tag" id="detDocChatBtn">' +
+      UI_ICONS.chat +
+      ' Trao đổi nội bộ</button>' +
+      (canEdit && doc.status !== 'Đã xử lý'
+        ? '<button type="button" class="btn btn-secondary" id="detDocAdvanceBtn">' +
+          (doc.status === 'Chưa xử lý' ? '→ Chuyển Đang xử lý' : '✓ Đánh dấu Hoàn tất') +
+          '</button>'
+        : '') +
+      (canEdit
+        ? '<button type="button" class="btn btn-primary" id="detDocEditBtn">Chỉnh sửa</button>'
+        : '') +
+      '<button type="button" class="btn btn-secondary" id="detDocCloseBtn">Đóng</button>';
+
+    openModal('Thông tin chi tiết văn bản', bodyHtml, footerHtml, {
+      icon: 'doc',
+      subtitle: bookLabel + ' • ' + getDeptName(doc.deptId)
+    });
+
+    document.getElementById('detDocCloseBtn').addEventListener('click', closeModal);
+    document.getElementById('detDocChatBtn').addEventListener('click', function () {
+      closeModal();
+      ui.chatRoomDeptId = doc.deptId;
+      ui.chatAttachedDoc = {
+        id: doc.id,
+        symbol: doc.symbol,
+        docType: docType,
+        summary: doc.summary,
+        status: doc.status
+      };
+      switchTab('chat');
+    });
+    const advBtn = document.getElementById('detDocAdvanceBtn');
+    if (advBtn) {
+      advBtn.addEventListener('click', function () {
+        doc.status = doc.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Đã xử lý';
+        closeModal();
+        saveAndRender();
+        showToast('Đã cập nhật ' + doc.symbol + ' → ' + doc.status);
+      });
+    }
+    const editBtn = document.getElementById('detDocEditBtn');
+    if (editBtn) {
+      editBtn.addEventListener('click', function () {
+        openDocModal(doc);
+      });
+    }
   }
 
   function exportDocsToCsv(docs) {
@@ -2297,11 +2811,22 @@
         return true;
       })
       .sort(function (a, b) {
+        // Ưu tiên công việc liên quan đến người đang đăng nhập hiển thị lên trước tiên (Chủ trì -> Phối hợp -> Còn lại)
+        const relA = getTaskRelation(a, ui.currentUser);
+        const relB = getTaskRelation(b, ui.currentUser);
+        const rankA = relA === 'lead' ? 0 : relA === 'coord' ? 1 : 2;
+        const rankB = relB === 'lead' ? 0 : relB === 'coord' ? 1 : 2;
+        if (rankA !== rankB) return rankA - rankB;
+
         const aDone = a.status === 'Đã xử lý' ? 1 : 0;
         const bDone = b.status === 'Đã xử lý' ? 1 : 0;
         if (aDone !== bDone) return aDone - bDone;
         return String(a.deadline || '9999').localeCompare(String(b.deadline || '9999'));
       });
+
+    const myTasksInScopeCount = getScopedTasks().filter(function (t) {
+      return isTaskMine(t, ui.currentUser) && isSpanOverlappingRange(t.startDate, t.deadline, activeRange);
+    }).length;
 
     const staffOptions = buildSmartOfficerOptionsHtml(allTasks, 'assigneeRaw', ui.taskAssigneeFilter);
 
@@ -2388,7 +2913,11 @@
       '</div>' +
       '<button type="button" class="my-task-toggle' +
       (ui.onlyMyTasks ? ' active' : '') +
-      '" id="taskMyWorkToggle">' + UI_ICONS.star + ' Việc của tôi</button>' +
+      '" id="taskMyWorkToggle">' +
+      UI_ICONS.star +
+      ' Của tôi' +
+      (!isAdmin(ui.currentUser) ? ' (' + myTasksInScopeCount + ')' : '') +
+      '</button>' +
       '</div>';
 
     // Thanh lọc tìm kiếm công việc
@@ -2511,12 +3040,19 @@
       const off = resolveOfficer(t.assigneeRaw, t.deptId);
       const overdue = isTaskOverdue(t);
       const canFullEdit = canManageDept(ui.currentUser, t.deptId);
-      const isMine = isTaskMine(t, ui.currentUser);
+      const taskRel = getTaskRelation(t, ui.currentUser);
+      const isMine = !!taskRel;
       const canUpdate = canFullEdit || isMine;
       const pct = Math.min(100, Math.max(0, Number(t.progress || (t.status === 'Đã xử lý' ? 100 : 0))));
       const urgentHtml =
         t.priority && t.priority !== 'Thường'
           ? '<span class="badge-urgent">' + esc(t.priority) + '</span>'
+          : '';
+      const relBadgeHtml =
+        taskRel === 'lead'
+          ? ' <span class="badge-mine">★ Chủ trì</span>'
+          : taskRel === 'coord'
+          ? ' <span class="badge-coord">Phối hợp</span>'
           : '';
 
       let stBadge = '<span class="badge-status badge-todo">Chưa xử lý</span>';
@@ -2548,12 +3084,16 @@
         '</div>';
 
       rows +=
-        '<tr>' +
+        '<tr' +
+        (isMine ? ' class="row-is-mine"' : '') +
+        '>' +
         '<td style="text-align:center;font-weight:700;color:var(--text-muted)">' +
         (idx + 1) +
         '</td>' +
         '<td>' +
-        '<div style="font-weight:700;color:var(--text-main);margin-bottom:4px">' +
+        '<div class="clickable-link" data-task-detail="' +
+        esc(t.id) +
+        '" style="font-weight:700;color:var(--text-main);margin-bottom:4px">' +
         (t.code ? '<span class="doc-symbol" style="margin-right:6px">[' + esc(t.code) + ']</span>' : '') +
         esc(t.title) +
         urgentHtml +
@@ -2569,6 +3109,7 @@
         '<td>' +
         '<span class="officer-display">' +
         esc(off.nameWithPrefix) +
+        relBadgeHtml +
         '</span>' +
         '<span class="officer-title-sub">' +
         esc(off.title) +
@@ -2621,6 +3162,7 @@
       cards +=
         '<div class="doc-mobile-card ' +
         cardStateCls +
+        (isMine ? ' card-is-mine' : '') +
         '">' +
         '<div class="doc-card-top">' +
         '<div>' +
@@ -2629,12 +3171,15 @@
         esc(t.category || 'Công việc phòng') +
         '</span>' +
         urgentHtml +
+        relBadgeHtml +
         '</div>' +
         '<div>' +
         stBadge +
         '</div>' +
         '</div>' +
-        '<div class="doc-card-summary">' +
+        '<div class="doc-card-summary clickable-link" data-task-detail="' +
+        esc(t.id) +
+        '">' +
         esc(t.title) +
         '</div>' +
         '<div class="doc-card-meta">' +
@@ -2728,24 +3273,38 @@
         colTasks.forEach(function (t) {
           const off = resolveOfficer(t.assigneeRaw, t.deptId);
           const overdue = isTaskOverdue(t);
+          const taskRel = getTaskRelation(t, ui.currentUser);
+          const relBadgeHtml =
+            taskRel === 'lead'
+              ? '<span class="badge-mine">★ Chủ trì</span>'
+              : taskRel === 'coord'
+              ? '<span class="badge-coord">Phối hợp</span>'
+              : '';
           const conflict =
             t.status !== 'Đã xử lý' && off.user
               ? checkOfficerLeaveConflict(off.user.id, getTodayISO(), getTodayISO())
               : null;
 
           html +=
-            '<div class="kanban-item" style="' +
+            '<div class="kanban-item' +
+            (taskRel ? ' kanban-is-mine' : '') +
+            '" style="' +
             (overdue ? 'border-left:4px solid #dc2626' : '') +
             '">' +
-            '<div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:5px">' +
+            '<div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:5px;flex-wrap:wrap">' +
             '<span class="doc-symbol">' +
             esc(t.code || t.category || 'Công việc') +
             '</span>' +
+            '<span style="display:inline-flex;align-items:center;gap:4px">' +
+            relBadgeHtml +
             (overdue
               ? '<span class="badge-status badge-overdue">Quá hạn</span>'
               : '<span class="doc-type-tag">' + (t.progress || 0) + '%</span>') +
+            '</span>' +
             '</div>' +
-            '<div style="font-weight:600;font-size:13px;margin-bottom:8px">' +
+            '<div class="clickable-link" data-task-detail="' +
+            esc(t.id) +
+            '" style="font-weight:600;font-size:13px;margin-bottom:8px">' +
             esc(t.title) +
             '</div>' +
             '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">' +
@@ -2790,6 +3349,14 @@
   }
 
   function bindTaskRowEvents(rootEl) {
+    rootEl.querySelectorAll('[data-task-detail]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        const taskId = el.getAttribute('data-task-detail');
+        const task = (db.tasks || []).find(function (x) { return x.id === taskId; });
+        if (task) openTaskDetailModal(task);
+      });
+    });
+
     rootEl.querySelectorAll('[data-task-chat]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const taskId = btn.getAttribute('data-task-chat');
@@ -3004,7 +3571,12 @@
       (isEdit ? 'Lưu cập nhật' : 'Thêm công việc') +
       '</button>';
 
-    openModal(isEdit ? 'Cập nhật tiến độ & nội dung công việc' : 'Thêm mới / Phân công công việc của phòng', bodyHtml, footerHtml);
+    openModal(
+      isEdit ? 'Cập nhật tiến độ & nội dung công việc' : 'Giao nhiệm vụ / Công việc mới',
+      bodyHtml,
+      footerHtml,
+      { icon: 'task', subtitle: 'Phân công công việc • ' + getDeptName(targetDeptId) }
+    );
 
     const assigneeEl = document.getElementById('modalTaskAssignee');
     const startEl = document.getElementById('modalTaskStart');
@@ -3094,6 +3666,122 @@
       saveAndRender();
       showToast(isEdit ? 'Đã cập nhật công việc thành công!' : 'Đã thêm công việc mới vào phòng!');
     });
+  }
+
+  function openTaskDetailModal(task) {
+    if (!task) return;
+    const off = resolveOfficer(task.assigneeRaw, task.deptId);
+    const overdue = isTaskOverdue(task);
+    const taskRel = getTaskRelation(task, ui.currentUser);
+    const canEdit = canManageDept(ui.currentUser, task.deptId) || !!taskRel;
+    const pct = Math.min(100, Math.max(0, Number(task.progress || (task.status === 'Đã xử lý' ? 100 : 0))));
+    const stCls =
+      task.status === 'Đã xử lý' ? 'badge-done' : task.status === 'Đang xử lý' ? 'badge-doing' : 'badge-todo';
+
+    const bodyHtml =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+      (task.code ? '<span class="doc-symbol" style="font-size:14px">[' + esc(task.code) + ']</span>' : '') +
+      '<span class="doc-type-tag">' +
+      esc(task.category || 'Công việc phòng') +
+      '</span>' +
+      (task.priority && task.priority !== 'Thường' ? '<span class="badge-urgent">' + esc(task.priority) + '</span>' : '') +
+      (taskRel === 'lead'
+        ? '<span class="badge-mine">★ Tôi chủ trì</span>'
+        : taskRel === 'coord'
+        ? '<span class="badge-coord">Tôi phối hợp</span>'
+        : '') +
+      '</div>' +
+      '<div>' +
+      '<span class="badge-status ' +
+      stCls +
+      '">' +
+      esc(task.status) +
+      ' (' +
+      pct +
+      '%)</span>' +
+      (overdue ? ' <span class="badge-status badge-overdue">Quá hạn</span>' : '') +
+      '</div>' +
+      '</div>' +
+      '<div class="modal-detail-summary">' +
+      esc(task.title) +
+      '</div>' +
+      '<div class="modal-detail-grid">' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Cán bộ chủ trì</div><div class="modal-detail-val">' +
+      esc(off.fullLabel) +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Cán bộ phối hợp</div><div class="modal-detail-val">' +
+      esc(task.coordinators || '—') +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Ngày giao việc</div><div class="modal-detail-val">' +
+      formatDateVN(task.startDate) +
+      '</div></div>' +
+      '<div class="modal-detail-item"><div class="modal-detail-label">Hạn hoàn thành</div><div class="modal-detail-val" style="color:' +
+      (overdue ? 'var(--danger)' : 'inherit') +
+      '">' +
+      formatDateVN(task.deadline) +
+      (overdue ? ' (Quá hạn)' : '') +
+      '</div></div>' +
+      (task.resultNote
+        ? '<div class="modal-detail-item span-2"><div class="modal-detail-label">Kết quả / Ghi chú tiến độ</div><div class="modal-detail-val">' +
+          esc(task.resultNote) +
+          '</div></div>'
+        : '') +
+      '</div>';
+
+    const footerHtml =
+      '<button type="button" class="btn btn-chat-tag" id="detTaskChatBtn">' +
+      UI_ICONS.chat +
+      ' Trao đổi nội bộ</button>' +
+      (canEdit && task.status !== 'Đã xử lý'
+        ? '<button type="button" class="btn btn-secondary" id="detTaskAdvanceBtn">' +
+          (task.status === 'Chưa xử lý' ? '→ Chuyển Đang xử lý' : '✓ Đánh dấu Hoàn thành') +
+          '</button>'
+        : '') +
+      (canEdit
+        ? '<button type="button" class="btn btn-primary" id="detTaskEditBtn">Chỉnh sửa</button>'
+        : '') +
+      '<button type="button" class="btn btn-secondary" id="detTaskCloseBtn">Đóng</button>';
+
+    openModal('Chi tiết phân công công việc', bodyHtml, footerHtml, {
+      icon: 'task',
+      subtitle: getDeptName(task.deptId)
+    });
+
+    document.getElementById('detTaskCloseBtn').addEventListener('click', closeModal);
+    document.getElementById('detTaskChatBtn').addEventListener('click', function () {
+      closeModal();
+      ui.chatRoomDeptId = task.deptId;
+      ui.chatAttachedDoc = {
+        id: task.id,
+        symbol: task.code || 'CÔNG VIỆC PHÒNG',
+        docType: task.category || 'Nhiệm vụ',
+        summary: task.title,
+        status: task.status
+      };
+      switchTab('chat');
+    });
+    const advBtn = document.getElementById('detTaskAdvanceBtn');
+    if (advBtn) {
+      advBtn.addEventListener('click', function () {
+        if (task.status === 'Chưa xử lý') {
+          task.status = 'Đang xử lý';
+          if ((task.progress || 0) < 50) task.progress = 50;
+        } else {
+          task.status = 'Đã xử lý';
+          task.progress = 100;
+        }
+        closeModal();
+        saveAndRender();
+        showToast('Đã cập nhật tiến độ công việc → ' + task.status);
+      });
+    }
+    const editBtn = document.getElementById('detTaskEditBtn');
+    if (editBtn) {
+      editBtn.addEventListener('click', function () {
+        openTaskModal(task);
+      });
+    }
   }
 
   /**
@@ -3420,7 +4108,14 @@
     }
     html += '</tr></thead><tbody>';
 
-    staffList.forEach(function (u) {
+    const orderedStaffList = staffList.slice().sort(function (a, b) {
+      const aMe = ui.currentUser && a.id === ui.currentUser.id ? 0 : 1;
+      const bMe = ui.currentUser && b.id === ui.currentUser.id ? 0 : 1;
+      return aMe - bMe;
+    });
+
+    orderedStaffList.forEach(function (u) {
+      const isMe = ui.currentUser && u.id === ui.currentUser.id;
       const rem = calcRemainingAnnualLeave(u);
       const userLeaves = leaves.filter(function (lv) {
         return lv.userId === u.id && lv.status !== 'Từ chối';
@@ -3428,9 +4123,12 @@
 
       html +=
         '<tr>' +
-        '<td class="sticky-staff">' +
+        '<td class="sticky-staff" style="' +
+        (isMe ? 'background:#f5f9ff;' : '') +
+        '">' +
         '<div style="font-weight:700;color:var(--text-main)">Đ/c ' +
         esc(u.fullName) +
+        (isMe ? ' <span class="badge-mine">★ Tôi</span>' : '') +
         '</div>' +
         '<div style="font-size:11px;color:var(--text-muted);display:flex;justify-content:space-between">' +
         '<span>' +
@@ -3498,6 +4196,9 @@
 
     // Danh sách đơn xin nghỉ phép & Phê duyệt (Desktop Table + Mobile Card View)
     const sortedLeaves = leaves.slice().sort(function (a, b) {
+      const aMe = ui.currentUser && a.userId === ui.currentUser.id ? 0 : 1;
+      const bMe = ui.currentUser && b.userId === ui.currentUser.id ? 0 : 1;
+      if (aMe !== bMe) return aMe - bMe;
       const aPend = a.status === 'Chờ duyệt' ? 0 : 1;
       const bPend = b.status === 'Chờ duyệt' ? 0 : 1;
       if (aPend !== bPend) return aPend - bPend;
@@ -3606,9 +4307,12 @@
           : '');
 
       rows +=
-        '<tr>' +
+        '<tr' +
+        (isOwner ? ' class="row-is-mine"' : '') +
+        '>' +
         '<td><div class="officer-display">' +
         esc(nameStr) +
+        (isOwner ? ' <span class="badge-mine">★ Của tôi</span>' : '') +
         '</div><span class="officer-title-sub">' +
         esc(titleStr) +
         '</span></td>' +
@@ -3800,7 +4504,10 @@
       '<button type="button" class="btn btn-secondary" id="lvCancel">Hủy</button>' +
       '<button type="button" class="btn btn-primary" id="lvSubmit">Gửi đơn đăng ký</button>';
 
-    openModal('Đăng ký nghỉ phép / Đi công tác', bodyHtml, footerHtml);
+    openModal('Đăng ký nghỉ phép / Đi công tác', bodyHtml, footerHtml, {
+      icon: 'leave',
+      subtitle: 'Quản lý quân số • ' + getDeptName(targetDeptId)
+    });
 
     const startEl = document.getElementById('lvStart');
     const endEl = document.getElementById('lvEnd');
@@ -4072,16 +4779,21 @@
       openPickDocForChatModal(activeRoom);
     });
 
-    // Bấm vào thẻ trích dẫn văn bản trong tin nhắn -> mở chi tiết/sửa văn bản
+    // Bấm vào thẻ trích dẫn văn bản/công việc trong tin nhắn -> mở Popup chi tiết đồng bộ hệ thống
     container.querySelectorAll('[data-open-doc]').forEach(function (card) {
       card.addEventListener('click', function () {
-        const docId = card.getAttribute('data-open-doc');
-        const doc = db.documents.find(function (d) { return d.id === docId; });
+        const refId = card.getAttribute('data-open-doc');
+        const doc = db.documents.find(function (d) { return d.id === refId; });
         if (doc) {
-          openDocModal(doc);
-        } else {
-          showToast('Văn bản này đã bị xóa khỏi sổ.', 'warn');
+          openDocDetailModal(doc);
+          return;
         }
+        const task = (db.tasks || []).find(function (t) { return t.id === refId; });
+        if (task) {
+          openTaskDetailModal(task);
+          return;
+        }
+        showToast('Mục đính kèm này không còn trong danh sách.', 'warn');
       });
     });
 
@@ -4151,7 +4863,11 @@
       '<button type="button" class="btn btn-secondary" id="pickDocCancel">Hủy</button>' +
       '<button type="button" class="btn btn-primary" id="pickDocConfirm">Đính kèm vào Chat</button>';
 
-    openModal('Đính kèm thẻ văn bản vào phòng Chat', bodyHtml, footerHtml, { size: 'sm' });
+    openModal('Đính kèm thẻ văn bản vào phòng Chat', bodyHtml, footerHtml, {
+      size: 'sm',
+      icon: 'doc',
+      subtitle: 'Trao đổi nội bộ • ' + getDeptName(roomDeptId)
+    });
     document.getElementById('pickDocCancel').addEventListener('click', closeModal);
     document.getElementById('pickDocConfirm').addEventListener('click', function () {
       const selEl = document.getElementById('pickChatDocSelect');
@@ -4604,7 +5320,11 @@
       '<button type="button" class="btn btn-secondary" id="pwdModalCancel">Hủy</button>' +
       '<button type="button" class="btn btn-primary" id="pwdModalSave">Lưu mật khẩu mới</button>';
 
-    openModal(isSelf ? 'Đổi mật khẩu tài khoản của tôi' : 'Đổi mật khẩu tài khoản cán bộ', bodyHtml, footerHtml, { size: 'sm' });
+    openModal(isSelf ? 'Đổi mật khẩu tài khoản của tôi' : 'Đổi mật khẩu tài khoản cán bộ', bodyHtml, footerHtml, {
+      size: 'sm',
+      icon: 'key',
+      subtitle: 'Bảo mật tài khoản hệ thống'
+    });
 
     document.getElementById('pwdModalCancel').addEventListener('click', closeModal);
     document.getElementById('pwdModalSave').addEventListener('click', function () {
@@ -4665,7 +5385,10 @@
       '<button type="button" class="btn btn-secondary" id="deptCancel">Hủy</button>' +
       '<button type="button" class="btn btn-primary" id="deptSave">Lưu đơn vị</button>';
 
-    openModal(isEdit ? 'Cập nhật thông tin Phòng / Ban' : 'Thêm Phòng / Ban trực thuộc mới', bodyHtml, footerHtml);
+    openModal(isEdit ? 'Cập nhật thông tin Phòng / Ban' : 'Thêm Phòng / Ban trực thuộc mới', bodyHtml, footerHtml, {
+      icon: 'user',
+      subtitle: 'Cơ cấu tổ chức • Thanh tra tỉnh Cao Bằng'
+    });
 
     document.getElementById('deptCancel').addEventListener('click', closeModal);
     document.getElementById('deptSave').addEventListener('click', function () {
@@ -4808,7 +5531,8 @@
     openModal(
       isEdit ? 'Cập nhật cán bộ & Liên kết tên ngắn' : opts.presetHead ? 'Cấp tài khoản Trưởng phòng' : 'Cấp tài khoản cán bộ mới',
       bodyHtml,
-      footerHtml
+      footerHtml,
+      { icon: 'user', subtitle: 'Quản lý nhân sự & tài khoản • ' + getDeptName(defaultDept) }
     );
 
     document.getElementById('uCancel').addEventListener('click', closeModal);
@@ -4850,6 +5574,17 @@
 
       const role = title === 'Trưởng phòng' ? 'dept_head' : 'staff';
 
+      const autoShorts = (function () {
+        if (shortNames.length) return shortNames;
+        const parts = fullName.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          const twoWords = parts.slice(-2).join(' ');
+          const oneWord = parts[parts.length - 1];
+          return twoWords.toLowerCase() !== oneWord.toLowerCase() ? [twoWords, oneWord] : [oneWord];
+        }
+        return parts.length ? [parts[0]] : [];
+      })();
+
       if (isEdit) {
         existingUser.fullName = fullName;
         existingUser.title = title;
@@ -4858,7 +5593,7 @@
         existingUser.password = password;
         existingUser.deptId = deptId;
         existingUser.annualQuota = quota;
-        existingUser.shortNames = shortNames;
+        existingUser.shortNames = autoShorts;
         existingUser.isAuthorizedDeputy = isAuthorizedDeputy;
       } else {
         db.users.push({
@@ -4869,7 +5604,7 @@
           title: title,
           role: role,
           deptId: deptId,
-          shortNames: shortNames.length ? shortNames : [fullName.split(/\s+/).pop()],
+          shortNames: autoShorts,
           annualQuota: quota,
           usedLeaveBase: 0,
           active: true,
@@ -5178,7 +5913,11 @@
         '<button type="button" class="btn btn-secondary" id="repPrintBtn">In biểu A4 / PDF</button>' +
         '<button type="button" class="btn btn-primary" id="repExportExcelBtn">' + UI_ICONS.report + ' Xuất Excel (.XLSX)</button>';
 
-      openModal('Xuất báo cáo Tháng • Quý • Năm • Tự chọn ngày', bodyHtml, footerHtml);
+      openModal('Xuất báo cáo Tháng • Quý • Năm • Tự chọn ngày', bodyHtml, footerHtml, {
+        size: 'lg',
+        icon: 'report',
+        subtitle: 'Kết xuất báo cáo • ' + getDeptName(ui.scopeDeptId)
+      });
 
       const modalBody = document.getElementById('appModalBody');
       modalBody.querySelectorAll('[data-rep-mode]').forEach(function (btn) {
