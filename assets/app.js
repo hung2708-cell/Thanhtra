@@ -77,6 +77,7 @@
     docTypeFilter: 'all',
     docDrafterFilter: 'all',
     docSearch: '',
+    docPageLimit: 30,
     taskViewMode: 'list',   // 'list' | 'kanban'
     taskKpiFilter: 'all',   // 'all' | 'todo' | 'doing' | 'done' | 'overdue'
     taskCategoryFilter: 'all',
@@ -533,10 +534,10 @@
     return true;
   }
 
-  function buildInlinePeriodBarHtml(defaultExportScope) {
+  function buildInlinePeriodBarHtml() {
     const years = [2025, 2026, 2027];
     const yearSelectHtml =
-      '<select id="inlinePeriodYear" class="form-control filter-select" style="min-width:95px;padding:6px 8px">' +
+      '<select id="inlinePeriodYear" class="form-control">' +
       years
         .map(function (yr) {
           return '<option value="' + yr + '"' + (Number(ui.periodYear) === yr ? ' selected' : '') + '>Năm ' + yr + '</option>';
@@ -547,7 +548,7 @@
     let subControls = '';
     if (ui.periodMode === 'month') {
       subControls =
-        '<select id="inlinePeriodMonth" class="form-control filter-select" style="min-width:115px;padding:6px 8px">' +
+        '<select id="inlinePeriodMonth" class="form-control">' +
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
           .map(function (m) {
             return (
@@ -565,7 +566,7 @@
         yearSelectHtml;
     } else if (ui.periodMode === 'quarter') {
       subControls =
-        '<select id="inlinePeriodQuarter" class="form-control filter-select" style="min-width:190px;padding:6px 8px">' +
+        '<select id="inlinePeriodQuarter" class="form-control">' +
         Object.keys(QUARTER_META)
           .map(function (qk) {
             return (
@@ -585,41 +586,31 @@
       subControls = yearSelectHtml;
     } else if (ui.periodMode === 'custom') {
       subControls =
-        '<input type="date" id="inlinePeriodFrom" class="form-control" style="width:142px;padding:5px 8px" value="' +
+        '<input type="date" id="inlinePeriodFrom" class="form-control" value="' +
         esc(ui.periodFrom) +
         '">' +
-        '<span style="color:var(--text-muted);font-weight:600">→</span>' +
-        '<input type="date" id="inlinePeriodTo" class="form-control" style="width:142px;padding:5px 8px" value="' +
+        '<span style="color:var(--text-muted)">→</span>' +
+        '<input type="date" id="inlinePeriodTo" class="form-control" value="' +
         esc(ui.periodTo) +
         '">';
     }
 
-    const activeRange = getActiveUiPeriodRange();
-
     return (
-      '<div class="inline-period-bar">' +
-      '<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12.5px;color:var(--brand-primary-darker)">' +
+      '<div class="inline-period-bar" style="margin-bottom:0;padding:4px 8px">' +
+      '<span class="period-bar-label">' +
       UI_ICONS.calendar +
-      ' Kỳ xem / báo cáo:</span>' +
-      '<select id="inlinePeriodMode" class="form-control filter-select" style="min-width:165px;padding:6px 10px;font-weight:600">' +
+      ' Kỳ:</span>' +
+      '<select id="inlinePeriodMode" class="form-control" style="font-weight:600">' +
       '<option value="all"' + (ui.periodMode === 'all' ? ' selected' : '') + '>Tất cả thời gian</option>' +
-      '<option value="month"' + (ui.periodMode === 'month' ? ' selected' : '') + '>Theo từng Tháng</option>' +
+      '<option value="month"' + (ui.periodMode === 'month' ? ' selected' : '') + '>Theo Tháng</option>' +
       '<option value="quarter"' + (ui.periodMode === 'quarter' ? ' selected' : '') + '>Theo Quý / 6 tháng</option>' +
       '<option value="year"' + (ui.periodMode === 'year' ? ' selected' : '') + '>Theo Năm</option>' +
-      '<option value="custom"' + (ui.periodMode === 'custom' ? ' selected' : '') + '>Tự chọn từ ngày – đến ngày</option>' +
+      '<option value="custom"' + (ui.periodMode === 'custom' ? ' selected' : '') + '>Từ ngày – đến ngày</option>' +
       '</select>' +
       subControls +
       (ui.periodMode !== 'all'
-        ? '<span class="badge-status badge-doing" style="font-size:11.5px">' +
-          esc(activeRange.label) +
-          '</span>' +
-          '<button type="button" class="btn btn-sm btn-secondary" id="inlinePeriodResetBtn">Bỏ lọc kỳ</button>'
+        ? '<button type="button" class="btn btn-sm btn-secondary" id="inlinePeriodResetBtn" title="Xem toàn bộ thời gian">✕ Bỏ lọc</button>'
         : '') +
-      '<button type="button" class="btn btn-sm btn-primary" style="margin-left:auto" id="inlineOpenReportModalBtn" data-report-scope="' +
-      esc(defaultExportScope || 'both_books') +
-      '">' +
-      UI_ICONS.report +
-      ' Xuất báo cáo Tháng / Quý / Năm</button>' +
       '</div>'
     );
   }
@@ -899,16 +890,38 @@
       roleChipEl.classList.remove('hidden');
     }
 
-    // 4. Active states & Badges cho Desktop Sidebar & Mobile Bottom Nav
+    // 4. Active states & Badges cho Desktop Sidebar, Header Sync & Mobile Bottom Nav
     const unreadChat = getUnreadChatCount();
     const pendingLeaves = canManageDept(ui.currentUser, ui.scopeDeptId === 'ALL' ? null : ui.scopeDeptId)
       ? getPendingLeavesCount()
       : 0;
+    const totalDocsCount = getScopedDocs().length;
+    const openTasksCount = getScopedTasks().filter(function (t) { return t.status !== 'Đã xử lý'; }).length;
+
+    const syncDotEl = document.getElementById('headerSyncDot');
+    const syncLabelEl = document.getElementById('headerSyncLabel');
+    if (syncDotEl && syncLabelEl) {
+      const st = ui.syncInfo && ui.syncInfo.status;
+      syncDotEl.className = 'sync-pill' + (st === 'online' ? ' online' : st === 'error' ? ' error' : '');
+      syncLabelEl.textContent = st === 'online' ? 'Đồng bộ' : st === 'connecting' ? 'Đang nối...' : 'Đã lưu';
+      syncDotEl.title = (ui.syncInfo && ui.syncInfo.detail) || 'Lưu trữ tự động';
+    }
 
     document.querySelectorAll('.nav-item[data-tab]').forEach(function (btn) {
       const tab = btn.getAttribute('data-tab');
       btn.classList.toggle('active', tab === ui.activeTab);
     });
+
+    const sideDocBadge = document.getElementById('sidebarDocBadge');
+    if (sideDocBadge) {
+      sideDocBadge.textContent = totalDocsCount;
+    }
+
+    const sideTaskBadge = document.getElementById('sidebarTaskBadge');
+    if (sideTaskBadge) {
+      sideTaskBadge.textContent = openTasksCount;
+      sideTaskBadge.classList.toggle('hidden', openTasksCount <= 0);
+    }
 
     const sideChatBadge = document.getElementById('sidebarChatBadge');
     if (sideChatBadge) {
@@ -923,7 +936,7 @@
     }
 
     // Mobile Bottom Nav active mapping
-    const profileSubTabs = ['profile', 'tasks', 'staff', 'cloud'];
+    const profileSubTabs = ['profile', 'staff', 'cloud'];
     document.querySelectorAll('.bottom-tab[data-tab]').forEach(function (btn) {
       const tab = btn.getAttribute('data-tab');
       const isActive =
@@ -1005,12 +1018,13 @@
      ======================================================================== */
 
   function buildFiveKpiCardsHtml(kpis, activeFilter) {
+    const donePct = kpis.total > 0 ? Math.round((kpis.done / kpis.total) * 100) + '% hoàn tất' : '0 văn bản';
     const items = [
-      { key: 'all', cls: '', label: 'Tổng số văn bản', val: kpis.total, foot: 'Bấm để xem toàn bộ' },
-      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Cần triển khai thực hiện' },
-      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang thẩm định / dự thảo' },
-      { key: 'done', cls: 'kpi-done', label: 'Đã xử lý', val: kpis.done, foot: 'Đã ban hành hoàn tất' },
-      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: 'Vượt hạn xử lý quy định' }
+      { key: 'all', cls: '', label: 'Tổng văn bản', val: kpis.total, foot: donePct },
+      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Chờ triển khai' },
+      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang dự thảo' },
+      { key: 'done', cls: 'kpi-done', label: 'Đã xử lý', val: kpis.done, foot: 'Đã ban hành' },
+      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: kpis.overdue > 0 ? 'Cần đôn đốc ngay' : 'Đúng tiến độ' }
     ];
 
     return (
@@ -1027,7 +1041,7 @@
             '">' +
             '<div class="kpi-label"><span>' +
             esc(it.label) +
-            '</span><span>→</span></div>' +
+            '</span></div>' +
             '<div class="kpi-value">' +
             it.val +
             '</div>' +
@@ -1060,41 +1074,40 @@
         if (aAct !== bAct) return aAct - bAct;
         return String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
       })
-      .slice(0, 8);
+      .slice(0, 6);
 
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Tổng quan & Thống kê điều hành</h2>' +
-      '<p class="page-subtitle">Đơn vị: <strong>' +
+      '<h2 class="page-title">Tổng quan điều hành</h2>' +
+      '<p class="page-subtitle">' +
       esc(getDeptName(ui.scopeDeptId)) +
-      '</strong> • Kỳ dữ liệu: <strong>' +
+      ' • ' +
       esc(activeRange.label) +
-      '</strong></p>' +
+      '</p>' +
       '</div>' +
       '<div class="page-actions">' +
+      buildInlinePeriodBarHtml() +
       '<button type="button" class="btn btn-secondary" id="dashExportReportBtn">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
-      '<button type="button" class="btn btn-primary" id="dashAddDocBtn">+ Thêm văn bản mới</button>' +
+      '<button type="button" class="btn btn-primary" id="dashAddDocBtn">+ Vào sổ văn bản</button>' +
       '</div>' +
       '</div>';
 
-    html += buildInlinePeriodBarHtml('full');
-
-    // Cảnh báo nhanh nếu có văn bản quá hạn hoặc quân số nghỉ phép hôm nay
+    // Cảnh báo gọn nếu có văn bản quá hạn hoặc quân số vắng hôm nay
     if (kpis.overdue > 0 || leavesToday.length > 0) {
       const leaveNames = leavesToday.map(function (lv) {
         const u = db.users.find(function (x) { return x.id === lv.userId; });
         const meta = getLeaveTypeMeta(lv.leaveType);
-        return (u ? 'Đ/c ' + u.fullName : lv.userId) + ' (' + meta.label + ')';
+        return (u ? 'Đ/c ' + u.fullName : lv.userId) + ' (' + meta.short + ')';
       });
       html +=
         '<div class="alert-box alert-warning">' +
-        '<div><strong>Thông tin điều hành trong ngày:</strong> ' +
+        '<div>' +
         (kpis.overdue > 0
-          ? 'Có <strong>' + kpis.overdue + ' văn bản quá hạn</strong> cần đôn đốc xử lý gấp. '
+          ? '⚠️ <strong>' + kpis.overdue + ' văn bản quá hạn</strong> cần đôn đốc. '
           : '') +
         (leavesToday.length > 0
-          ? 'Quân số vắng mặt/công tác hôm nay (' + leavesToday.length + '): <strong>' + esc(leaveNames.join(', ')) + '</strong>.'
+          ? 'Vắng mặt/công tác hôm nay (' + leavesToday.length + '): <strong>' + esc(leaveNames.join(', ')) + '</strong>.'
           : '') +
         '</div></div>';
     }
@@ -1102,37 +1115,31 @@
     // 5 thẻ KPI bấm để lọc nhanh
     html += buildFiveKpiCardsHtml(kpis, '');
 
-    // 3 Biểu đồ tương tác Chart.js
+    // 3 Biểu đồ gọn trên cùng 1 hàng ngang
     html +=
-      '<div class="charts-grid">' +
-      '<div class="panel" style="margin-bottom:0">' +
-      '<div class="panel-header"><h3 class="panel-title">Tỷ lệ trạng thái xử lý</h3></div>' +
+      '<div class="charts-row-3">' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">Trạng thái xử lý</h3></div>' +
       '<div class="panel-body"><div class="chart-box"><canvas id="chartStatusPie"></canvas></div></div>' +
       '</div>' +
-      '<div class="panel" style="margin-bottom:0">' +
-      '<div class="panel-header">' +
-      '<h3 class="panel-title">Khối lượng văn bản theo Người tham mưu</h3>' +
-      '<span style="font-size:12px;color:var(--text-muted)">Tự động đồng bộ Tên ngắn → Họ tên</span>' +
-      '</div>' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">Theo cán bộ tham mưu</h3></div>' +
       '<div class="panel-body"><div class="chart-box"><canvas id="chartOfficerBar"></canvas></div></div>' +
       '</div>' +
+      '<div class="panel">' +
+      '<div class="panel-header"><h3 class="panel-title">Tiến độ theo tháng</h3></div>' +
+      '<div class="panel-body"><div class="chart-box"><canvas id="chartMonthlyStack"></canvas></div></div>' +
       '</div>' +
-      '<div class="panel charts-bottom-row">' +
-      '<div class="panel-header">' +
-      '<h3 class="panel-title">Số lượng văn bản theo từng tháng năm 2026 (Cột chồng)</h3>' +
-      '<span style="font-size:12px;color:var(--text-muted)">Phân tách tiến độ theo tháng ban hành</span>' +
-      '</div>' +
-      '<div class="panel-body"><div class="chart-box-tall"><canvas id="chartMonthlyStack"></canvas></div></div>' +
       '</div>';
 
-    // Danh sách văn bản mới nhất / đang giải quyết trong kỳ
+    // Danh sách văn bản mới nhất / đang theo dõi
     html +=
       '<div class="panel">' +
       '<div class="panel-header">' +
-      '<h3 class="panel-title">Văn bản mới nhất & đang theo dõi trong kỳ</h3>' +
-      '<button type="button" class="btn btn-sm btn-secondary" id="dashGoAllDocs">Mở Sổ văn bản →</button>' +
+      '<h3 class="panel-title">Văn bản cần chú ý &amp; mới ban hành</h3>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="dashGoAllDocs">Xem tất cả (' + docs.length + ') →</button>' +
       '</div>' +
-      renderDocListHtml(recentOrActiveDocs) +
+      renderDocListHtml(recentOrActiveDocs, { compactLimit: 6 }) +
       '</div>';
 
     container.innerHTML = html;
@@ -1390,34 +1397,39 @@
       '<div class="page-header">' +
       '<div>' +
       '<h2 class="page-title">Sổ văn bản</h2>' +
-      '<p class="page-subtitle">Tích hợp Sổ văn bản tham mưu & Sổ theo dõi văn bản đi của <strong>' +
+      '<p class="page-subtitle">' +
       esc(getDeptName(ui.scopeDeptId)) +
-      '</strong></p>' +
+      ' • ' +
+      esc(activeRange.label) +
+      '</p>' +
       '</div>' +
       '<div class="page-actions">' +
+      buildInlinePeriodBarHtml() +
       '<button type="button" class="btn btn-secondary" id="btnExportDocsCsv">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
       '<button type="button" class="btn btn-primary" id="btnOpenNewDoc">+ Vào sổ văn bản</button>' +
       '</div>' +
-      '</div>' +
-      buildInlinePeriodBarHtml(defaultExportScope);
+      '</div>';
 
-    // Thanh chuyển đổi 2 Sổ văn bản
+    // 5 Thẻ KPI bấm để lọc trực tiếp
+    html += buildFiveKpiCardsHtml(kpis, ui.docKpiFilter);
+
+    // Thanh chuyển đổi 2 Sổ văn bản + Việc của tôi gọn trên 1 hàng
     html +=
-      '<div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<div class="top-controls-row">' +
       '<div class="book-tabs">' +
       '<button type="button" class="book-tab' +
       (ui.docBookFilter === 'all' ? ' active' : '') +
-      '" data-book="all">Tất cả hai sổ (' +
+      '" data-book="all">Tất cả (' +
       allScopedDocs.length +
       ')</button>' +
       '<button type="button" class="book-tab' +
       (ui.docBookFilter === 'tham_muu' ? ' active' : '') +
-      '" data-book="tham_muu">Sổ văn bản tham mưu (' +
+      '" data-book="tham_muu">Sổ tham mưu (' +
       thamMuuCount +
       ')</button>' +
       '<button type="button" class="book-tab' +
       (ui.docBookFilter === 'van_ban_di' ? ' active' : '') +
-      '" data-book="van_ban_di">Sổ văn bản đi của phòng (' +
+      '" data-book="van_ban_di">Sổ VB đi (' +
       vbDiCount +
       ')</button>' +
       '</div>' +
@@ -1426,21 +1438,18 @@
       '" id="btnToggleMyDocs">' + UI_ICONS.star + ' Việc của tôi</button>' +
       '</div>';
 
-    // 5 Thẻ KPI bấm để lọc trực tiếp
-    html += buildFiveKpiCardsHtml(kpis, ui.docKpiFilter);
-
     // Khung bộ lọc & Danh sách văn bản
     html +=
       '<div class="panel">' +
       '<div class="filter-toolbar">' +
       '<div class="search-input-wrap">' +
       '<span class="search-icon">' + UI_ICONS.search + '</span>' +
-      '<input type="text" id="docSearchInput" class="form-control" placeholder="Tìm số/ký hiệu (VD: 451/TTr-NV.IV), trích yếu, người tham mưu..." value="' +
+      '<input type="text" id="docSearchInput" class="form-control" placeholder="Tìm số/ký hiệu, trích yếu, cán bộ..." value="' +
       esc(ui.docSearch) +
       '">' +
       '</div>' +
       '<select id="docTypeSelect" class="form-control filter-select">' +
-      '<option value="all">Tất cả loại văn bản</option>' +
+      '<option value="all">Loại văn bản (Tất cả)</option>' +
       docTypes
         .map(function (t) {
           return (
@@ -1458,14 +1467,14 @@
         .join('') +
       '</select>' +
       '<select id="docDrafterSelect" class="form-control filter-select">' +
-      '<option value="all">Tất cả cán bộ tham mưu</option>' +
+      '<option value="all">Người tham mưu (Tất cả)</option>' +
       staffOptions +
       '</select>' +
       (ui.docKpiFilter !== 'all' || ui.docTypeFilter !== 'all' || ui.docDrafterFilter !== 'all' || ui.docSearch || ui.onlyMyTasks
-        ? '<button type="button" class="btn btn-sm btn-secondary" id="btnResetDocFilters">Xóa lọc</button>'
+        ? '<button type="button" class="btn btn-sm btn-secondary" id="btnResetDocFilters">✕ Xóa lọc</button>'
         : '') +
       '</div>' +
-      renderDocListHtml(filteredDocs) +
+      renderDocListHtml(filteredDocs, { paginate: true }) +
       '</div>';
 
     container.innerHTML = html;
@@ -1475,6 +1484,7 @@
     container.querySelectorAll('.book-tab[data-book]').forEach(function (tab) {
       tab.addEventListener('click', function () {
         ui.docBookFilter = tab.getAttribute('data-book');
+        ui.docPageLimit = 30;
         renderDocumentsView(container);
       });
     });
@@ -1483,18 +1493,21 @@
       card.addEventListener('click', function () {
         const key = card.getAttribute('data-kpi-filter');
         ui.docKpiFilter = ui.docKpiFilter === key && key !== 'all' ? 'all' : key;
+        ui.docPageLimit = 30;
         renderDocumentsView(container);
       });
     });
 
     document.getElementById('btnToggleMyDocs').addEventListener('click', function () {
       ui.onlyMyTasks = !ui.onlyMyTasks;
+      ui.docPageLimit = 30;
       renderDocumentsView(container);
     });
 
     const searchInput = document.getElementById('docSearchInput');
     searchInput.addEventListener('input', function (e) {
       ui.docSearch = e.target.value;
+      ui.docPageLimit = 30;
       const pos = e.target.selectionStart;
       renderDocumentsView(container);
       const newInput = document.getElementById('docSearchInput');
@@ -1506,11 +1519,13 @@
 
     document.getElementById('docTypeSelect').addEventListener('change', function (e) {
       ui.docTypeFilter = e.target.value;
+      ui.docPageLimit = 30;
       renderDocumentsView(container);
     });
 
     document.getElementById('docDrafterSelect').addEventListener('change', function (e) {
       ui.docDrafterFilter = e.target.value;
+      ui.docPageLimit = 30;
       renderDocumentsView(container);
     });
 
@@ -1522,6 +1537,7 @@
         ui.docDrafterFilter = 'all';
         ui.docSearch = '';
         ui.onlyMyTasks = false;
+        ui.docPageLimit = 30;
         renderDocumentsView(container);
       });
     }
@@ -1550,108 +1566,132 @@
     return html;
   }
 
-  function renderDocListHtml(docs) {
+  function renderDocListHtml(docs, opts) {
+    const options = opts || {};
     if (!docs || docs.length === 0) {
       return (
-        '<div style="padding:36px 20px;text-align:center;color:var(--text-muted)">' +
-        'Không có văn bản nào khớp điều kiện lọc hiện tại.' +
+        '<div style="padding:32px 20px;text-align:center;color:var(--text-muted)">' +
+        'Không có văn bản nào khớp bộ lọc hiện tại.' +
         '</div>'
       );
     }
 
-    // 1. Desktop Table (>= 768px)
+    const totalCount = docs.length;
+    const limit = options.paginate
+      ? (ui.docPageLimit || 30)
+      : (options.compactLimit || totalCount);
+    const visibleDocs = docs.slice(0, limit);
+
     let tableRows = '';
-    // 2. Mobile Card View (< 768px)
     let mobileCards = '';
 
-    docs.forEach(function (d) {
-      const docType = d.docType || SEED.classifyDocBySymbol(d.symbol);
+    visibleDocs.forEach(function (d) {
+      const docType = d.docType || SEED.classifyDocBySymbol(d.symbol, d.summary);
       const officer = resolveOfficer(d.drafterRaw, d.deptId);
       const overdue = isDocOverdue(d);
       const canFullEdit = canManageDept(ui.currentUser, d.deptId);
       const isMine = isDocMine(d, ui.currentUser);
       const canUpdateStatus = canFullEdit || isMine;
-      const bookLabel = d.book === 'tham_muu' ? 'Tham mưu' : 'VB đi phòng';
+      const bookLabel = d.book === 'tham_muu' ? 'Tham mưu' : 'VB đi';
       const urgentHtml =
         d.urgency && d.urgency !== 'Thường'
           ? '<span class="badge-urgent">' + esc(d.urgency) + '</span>'
           : '';
 
-      // Nút chuyển trạng thái nhanh 1 chạm
+      // Chỉ hiển thị nơi nhận phụ nếu khác mẫu mặc định lặp lại hoặc có ghi chú
+      const isDefaultRecip =
+        !d.recipient ||
+        d.recipient === 'Thanh tra tỉnh Cao Bằng / Lưu VT, NV.IV' ||
+        d.recipient === 'Lãnh đạo Thanh tra tỉnh';
+      const metaSubParts = [];
+      if (!isDefaultRecip) metaSubParts.push('Nơi nhận: ' + esc(d.recipient));
+      if (d.note) metaSubParts.push('<em>' + esc(d.note) + '</em>');
+      const metaSubHtml = metaSubParts.length
+        ? '<div class="doc-meta-sub">' + metaSubParts.join(' • ') + '</div>'
+        : '';
+
+      // Chỉ hiện dòng Hạn nếu khác Ngày ban hành hoặc bị quá hạn (giảm rối mắt)
+      const showDeadlineLine = overdue || (d.deadline && d.deadline !== d.issueDate);
+      const dateColHtml =
+        '<div>' +
+        formatDateVN(d.issueDate) +
+        '</div>' +
+        (showDeadlineLine
+          ? '<div style="font-size:11.5px;color:' +
+            (overdue ? '#dc2626;font-weight:700' : 'var(--text-muted)') +
+            '">Hạn: ' +
+            formatDateVN(d.deadline) +
+            '</div>'
+          : '');
+
+      // Nút chuyển trạng thái gọn 1 chạm
       let quickNextBtn = '';
       if (canUpdateStatus && d.status !== 'Đã xử lý') {
         const nextStatus = d.status === 'Chưa xử lý' ? 'Đang xử lý' : 'Đã xử lý';
+        const shortBtnLabel = d.status === 'Chưa xử lý' ? '→ Xử lý' : '✓ Hoàn tất';
         quickNextBtn =
           '<button type="button" class="btn btn-sm btn-secondary" data-doc-advance="' +
           esc(d.id) +
           '" title="Chuyển nhanh sang ' +
           esc(nextStatus) +
-          '">→ ' +
-          esc(nextStatus) +
+          '">' +
+          shortBtnLabel +
           '</button>';
       }
 
       tableRows +=
         '<tr>' +
-        '<td>' +
+        '<td style="white-space:nowrap">' +
         '<div class="doc-symbol">' +
         esc(d.symbol) +
         urgentHtml +
         '</div>' +
-        '<div style="margin-top:4px"><span class="doc-type-tag' +
+        '<div style="margin-top:3px"><span class="doc-type-tag' +
         (docType === 'Công văn' ? ' cong-van' : '') +
         '">' +
         esc(docType) +
-        '</span> <span style="font-size:11px;color:var(--text-muted)">• ' +
-        esc(bookLabel) +
-        (ui.scopeDeptId === 'ALL' ? ' (' + esc(d.deptId) + ')' : '') +
-        '</span></div>' +
+        '</span>' +
+        (ui.docBookFilter === 'all'
+          ? ' <span style="font-size:11px;color:var(--text-muted)">' + esc(bookLabel) + '</span>'
+          : '') +
+        (ui.scopeDeptId === 'ALL'
+          ? ' <span style="font-size:11px;color:var(--text-muted)">(' + esc(d.deptId) + ')</span>'
+          : '') +
+        '</div>' +
         '</td>' +
-        '<td style="min-width:250px">' +
-        '<div style="font-weight:600;color:var(--text-main);margin-bottom:3px">' +
+        '<td style="min-width:260px">' +
+        '<div class="doc-summary-text">' +
         esc(d.summary) +
         '</div>' +
-        '<div style="font-size:11.5px;color:var(--text-muted)">Nơi nhận: ' +
-        esc(d.recipient || '—') +
-        (d.note ? ' • <em>' + esc(d.note) + '</em>' : '') +
-        '</div>' +
+        metaSubHtml +
         '</td>' +
-        '<td style="white-space:nowrap">' +
-        '<div>BH: ' +
-        formatDateVN(d.issueDate) +
-        '</div>' +
-        '<div style="font-size:12px;color:' +
-        (overdue ? '#dc2626;font-weight:700' : 'var(--text-muted)') +
-        '">Hạn: ' +
-        formatDateVN(d.deadline) +
-        '</div>' +
+        '<td style="white-space:nowrap;font-variant-numeric:tabular-nums">' +
+        dateColHtml +
         '</td>' +
         '<td>' +
         '<span class="officer-display">' +
         esc(officer.nameWithPrefix) +
         '</span>' +
-        '<span class="officer-title-sub">' +
-        esc(officer.title) +
-        '</span>' +
+        (officer.title ? '<span class="officer-title-sub">' + esc(officer.title) + '</span>' : '') +
         '</td>' +
         '<td>' +
         renderStatusBadgeHtml(d) +
         '</td>' +
-        '<td>' +
+        '<td style="text-align:right">' +
         '<div class="row-actions">' +
+        quickNextBtn +
         '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
         esc(d.id) +
-        '" title="Gắn thẻ văn bản này vào phòng Chat để trao đổi">' + UI_ICONS.chat + ' Trao đổi</button>' +
-        quickNextBtn +
+        '" title="Gắn văn bản vào phòng Trao đổi">' + UI_ICONS.chat + '</button>' +
         (canFullEdit || isMine
           ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-edit="' +
             esc(d.id) +
             '">Sửa</button>'
           : '') +
         (canFullEdit
-          ? '<button type="button" class="btn btn-sm btn-danger" data-doc-del="' +
+          ? '<button type="button" class="btn btn-sm btn-ghost-danger" data-doc-del="' +
             esc(d.id) +
-            '">Xóa</button>'
+            '" title="Xóa văn bản">✕</button>'
           : '') +
         '</div>' +
         '</td>' +
@@ -1690,17 +1730,19 @@
         '<div><strong>Sổ:</strong> ' +
         esc(bookLabel) +
         '</div>' +
-        '<div><strong>Ban hành:</strong> ' +
+        '<div><strong>Ngày:</strong> ' +
         formatDateVN(d.issueDate) +
         '</div>' +
-        '<div style="grid-column:span 2"><strong>Cán bộ:</strong> ' +
+        '<div style="grid-column:span 2"><strong>Tham mưu:</strong> ' +
         esc(officer.fullLabel) +
         '</div>' +
-        '<div style="grid-column:span 2;color:' +
-        (overdue ? '#dc2626;font-weight:700' : 'inherit') +
-        '"><strong>Hạn xử lý:</strong> ' +
-        formatDateVN(d.deadline) +
-        '</div>' +
+        (showDeadlineLine
+          ? '<div style="grid-column:span 2;color:' +
+            (overdue ? '#dc2626;font-weight:700' : 'inherit') +
+            '"><strong>Hạn xử lý:</strong> ' +
+            formatDateVN(d.deadline) +
+            '</div>'
+          : '') +
         '</div>' +
         '<div class="doc-card-actions">' +
         '<button type="button" class="btn btn-chat-tag" data-doc-chat="' +
@@ -1723,16 +1765,35 @@
         '</div>';
     });
 
+    const footerPaginationHtml =
+      options.paginate && totalCount > 30
+        ? '<div class="list-pagination-bar">' +
+          '<span>Đang hiển thị <strong>' +
+          visibleDocs.length +
+          '</strong> / <strong>' +
+          totalCount +
+          '</strong> văn bản</span>' +
+          '<div class="row-actions">' +
+          (visibleDocs.length < totalCount
+            ? '<button type="button" class="btn btn-sm btn-secondary" data-doc-more="50">Xem thêm 50</button>' +
+              '<button type="button" class="btn btn-sm btn-secondary" data-doc-more="all">Xem tất cả (' +
+              totalCount +
+              ')</button>'
+            : '<button type="button" class="btn btn-sm btn-secondary" data-doc-more="collapse">Thu gọn (30 dòng)</button>') +
+          '</div>' +
+          '</div>'
+        : '';
+
     return (
       '<div class="table-responsive desktop-table-only">' +
       '<table class="data-table">' +
       '<thead><tr>' +
-      '<th>Số / Ký hiệu & Loại</th>' +
-      '<th>Trích yếu nội dung & Nơi nhận</th>' +
-      '<th>Ngày BH / Hạn</th>' +
+      '<th>Số / Ký hiệu</th>' +
+      '<th>Trích yếu nội dung</th>' +
+      '<th>Ngày BH</th>' +
       '<th>Người tham mưu</th>' +
       '<th>Trạng thái</th>' +
-      '<th>Thao tác</th>' +
+      '<th style="text-align:right">Thao tác</th>' +
       '</tr></thead>' +
       '<tbody>' +
       tableRows +
@@ -1741,7 +1802,8 @@
       '</div>' +
       '<div class="mobile-cards-list">' +
       mobileCards +
-      '</div>'
+      '</div>' +
+      footerPaginationHtml
     );
   }
 
@@ -1786,6 +1848,17 @@
         const docId = btn.getAttribute('data-doc-edit');
         const doc = db.documents.find(function (x) { return x.id === docId; });
         if (doc) openDocModal(doc);
+      });
+    });
+
+    // Nút Xem thêm / Xem tất cả / Thu gọn danh sách văn bản
+    rootEl.querySelectorAll('[data-doc-more]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const action = btn.getAttribute('data-doc-more');
+        if (action === 'all') ui.docPageLimit = 9999;
+        else if (action === 'collapse') ui.docPageLimit = 30;
+        else ui.docPageLimit = (ui.docPageLimit || 30) + (parseInt(action, 10) || 50);
+        renderActiveView();
       });
     });
 
@@ -2249,44 +2322,29 @@
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Phân công & Theo dõi công việc của phòng</h2>' +
-      '<p class="page-subtitle">Đơn vị: <strong>' +
+      '<h2 class="page-title">Phân công công việc</h2>' +
+      '<p class="page-subtitle">' +
       esc(getDeptName(ui.scopeDeptId)) +
-      '</strong> • Giao việc, cập nhật tiến độ xử lý và kết xuất biểu tổng hợp Excel</p>' +
+      ' • ' +
+      esc(activeRange.label) +
+      '</p>' +
       '</div>' +
       '<div class="page-actions">' +
+      buildInlinePeriodBarHtml() +
       '<label class="btn btn-secondary" style="cursor:pointer" title="Nhập danh sách công việc từ tệp Excel (.xlsx, .csv)">Nhập Excel<input type="file" id="inputImportTasksExcel" accept=".xlsx,.xls,.csv" class="hidden"></label>' +
       '<button type="button" class="btn btn-secondary" id="btnExportTasksExcel">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
-      '<button type="button" class="btn btn-primary" id="btnOpenNewTask">+ Thêm công việc</button>' +
+      '<button type="button" class="btn btn-primary" id="btnOpenNewTask">+ Giao việc mới</button>' +
       '</div>' +
-      '</div>' +
-      buildInlinePeriodBarHtml('tasks');
-
-    // Thanh chuyển đổi chế độ xem (Bảng danh sách vs Bảng tiến độ Kanban) + Việc của tôi
-    html +=
-      '<div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-      '<div class="book-tabs">' +
-      '<button type="button" class="book-tab' +
-      (ui.taskViewMode === 'list' ? ' active' : '') +
-      '" data-task-view="list">' + UI_ICONS.list + ' Bảng danh sách công việc (' +
-      filteredTasks.length +
-      ')</button>' +
-      '<button type="button" class="book-tab' +
-      (ui.taskViewMode === 'kanban' ? ' active' : '') +
-      '" data-task-view="kanban">' + UI_ICONS.kanban + ' Bảng cột tiến độ (3 bước)</button>' +
-      '</div>' +
-      '<button type="button" class="my-task-toggle' +
-      (ui.onlyMyTasks ? ' active' : '') +
-      '" id="taskMyWorkToggle">' + UI_ICONS.star + ' Việc của tôi</button>' +
       '</div>';
 
     // 5 thẻ KPI công việc
+    const doneTaskPct = kpis.total > 0 ? Math.round((kpis.done / kpis.total) * 100) + '% hoàn thành' : '0 đầu việc';
     const kpiItems = [
-      { key: 'all', cls: '', label: 'Tổng công việc', val: kpis.total, foot: 'Toàn bộ đầu việc của phòng' },
-      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Mới giao / chờ triển khai' },
-      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang thực hiện nhiệm vụ' },
-      { key: 'done', cls: 'kpi-done', label: 'Đã hoàn thành', val: kpis.done, foot: 'Đã kết thúc đúng yêu cầu' },
-      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: 'Cần đôn đốc hoàn thành gấp' }
+      { key: 'all', cls: '', label: 'Tổng công việc', val: kpis.total, foot: doneTaskPct },
+      { key: 'todo', cls: 'kpi-todo', label: 'Chưa xử lý', val: kpis.todo, foot: 'Chờ triển khai' },
+      { key: 'doing', cls: 'kpi-doing', label: 'Đang xử lý', val: kpis.doing, foot: 'Đang thực hiện' },
+      { key: 'done', cls: 'kpi-done', label: 'Hoàn thành', val: kpis.done, foot: 'Đã kết thúc' },
+      { key: 'overdue', cls: 'kpi-overdue', label: 'Quá hạn', val: kpis.overdue, foot: kpis.overdue > 0 ? 'Cần đôn đốc ngay' : 'Đúng hạn' }
     ];
     html +=
       '<div class="kpi-grid-5">' +
@@ -2302,7 +2360,7 @@
             '">' +
             '<div class="kpi-label"><span>' +
             esc(it.label) +
-            '</span><span>→</span></div>' +
+            '</span></div>' +
             '<div class="kpi-value">' +
             it.val +
             '</div>' +
@@ -2313,6 +2371,24 @@
           );
         })
         .join('') +
+      '</div>';
+
+    // Thanh chuyển đổi chế độ xem (Danh sách vs Kanban 3 cột) + Việc của tôi
+    html +=
+      '<div class="top-controls-row">' +
+      '<div class="book-tabs">' +
+      '<button type="button" class="book-tab' +
+      (ui.taskViewMode === 'list' ? ' active' : '') +
+      '" data-task-view="list">' + UI_ICONS.list + ' Danh sách (' +
+      filteredTasks.length +
+      ')</button>' +
+      '<button type="button" class="book-tab' +
+      (ui.taskViewMode === 'kanban' ? ' active' : '') +
+      '" data-task-view="kanban">' + UI_ICONS.kanban + ' Bảng tiến độ (Kanban)</button>' +
+      '</div>' +
+      '<button type="button" class="my-task-toggle' +
+      (ui.onlyMyTasks ? ' active' : '') +
+      '" id="taskMyWorkToggle">' + UI_ICONS.star + ' Việc của tôi</button>' +
       '</div>';
 
     // Thanh lọc tìm kiếm công việc
@@ -3248,8 +3324,10 @@
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Quản lý Lịch nghỉ phép & Quân số phòng</h2>' +
-      '<p class="page-subtitle">Theo dõi quân số trực quan trước khi giao văn bản gấp • Tự động khấu trừ quỹ phép năm khi phê duyệt</p>' +
+      '<h2 class="page-title">Lịch nghỉ phép &amp; Quân số</h2>' +
+      '<p class="page-subtitle">' +
+      esc(getDeptName(ui.scopeDeptId)) +
+      ' • Tự động khấu trừ quỹ phép năm khi duyệt</p>' +
       '</div>' +
       '<div class="page-actions">' +
       '<button type="button" class="btn btn-secondary" id="btnExportLeavesReport">' + UI_ICONS.report + ' Xuất báo cáo</button>' +
@@ -4141,11 +4219,11 @@
     let html =
       '<div class="page-header">' +
       '<div>' +
-      '<h2 class="page-title">Quản lý Nhân sự, Tài khoản & Phòng ban (Đến cấp Trưởng phòng)</h2>' +
+      '<h2 class="page-title">Nhân sự &amp; Phòng ban</h2>' +
       '<p class="page-subtitle">' +
       (adminMode
-        ? 'Quản trị viên toàn quyền thêm, đổi mật khẩu, sửa, khóa và xóa tài khoản của tất cả các Phòng/Ban'
-        : 'Quản lý 5 mức chức danh từ Chuyên viên đến Trưởng phòng và liên kết tên ngắn cán bộ') +
+        ? 'Quản trị tài khoản, phân quyền Trưởng phòng và danh mục đơn vị'
+        : 'Danh sách cán bộ trong phòng và liên kết tên ngắn sổ văn bản') +
       '</p>' +
       '</div>' +
       '<div class="page-actions">' +
@@ -5901,6 +5979,13 @@
       },
       onSyncStatus: function (info) {
         ui.syncInfo = info;
+        const syncDotEl = document.getElementById('headerSyncDot');
+        const syncLabelEl = document.getElementById('headerSyncLabel');
+        if (syncDotEl && syncLabelEl && info) {
+          syncDotEl.className = 'sync-pill' + (info.status === 'online' ? ' online' : info.status === 'error' ? ' error' : '');
+          syncLabelEl.textContent = info.status === 'online' ? 'Đồng bộ' : info.status === 'connecting' ? 'Đang nối...' : 'Đã lưu';
+          syncDotEl.title = info.detail || '';
+        }
         if (
           info &&
           info.status === 'error' &&
